@@ -5774,6 +5774,53 @@ class ResetTestDataCommandTests(TestCase):
         self.assertFalse(RateLimitBucket.objects.exists())
 
 
+class EmailBackendAndGuardsTests(TestCase):
+    def test_validate_runtime_settings_enforces_email_backend_and_brevo_key(self):
+        from django.conf import settings
+        from stew_server.settings import validate_runtime_settings
+
+        self.assertEqual(settings.EMAIL_TIMEOUT, 10)
+        self.assertEqual(settings.ANYMAIL['REQUESTS_TIMEOUT'], 10)
+
+        # Console backend refused outside development
+        for env_name in ('staging', 'production'):
+            with self.assertRaises(RuntimeError):
+                validate_runtime_settings(
+                    app_env=env_name,
+                    debug=False,
+                    paystack_secret_key='sk_test_ok',
+                    paystack_allow_mock=False,
+                    beta_email_allowlist=[],
+                    email_backend='django.core.mail.backends.console.EmailBackend',
+                    brevo_api_key='',
+                )
+
+            # Brevo Anymail backend requires BREVO_API_KEY in staging/production
+            with self.assertRaises(RuntimeError) as ctx:
+                validate_runtime_settings(
+                    app_env=env_name,
+                    debug=False,
+                    paystack_secret_key='sk_test_ok',
+                    paystack_allow_mock=False,
+                    beta_email_allowlist=[],
+                    email_backend='anymail.backends.brevo.EmailBackend',
+                    brevo_api_key='',
+                )
+            self.assertIn('BREVO_API_KEY', str(ctx.exception))
+
+        # Succeeds when BREVO_API_KEY is provided
+        validate_runtime_settings(
+            app_env='staging',
+            debug=False,
+            paystack_secret_key='sk_test_ok',
+            paystack_allow_mock=False,
+            beta_email_allowlist=[],
+            email_backend='anymail.backends.brevo.EmailBackend',
+            brevo_api_key='xkeysib-dummy-test-key',
+        )
+
+
+
 
 
 

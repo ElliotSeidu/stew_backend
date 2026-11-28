@@ -58,6 +58,7 @@ INSTALLED_APPS = [
     # Third-party apps
     'corsheaders',
     'rest_framework',
+    'anymail',
     # STEW backend app
     'api',
 ]
@@ -301,6 +302,13 @@ if not DEBUG and EMAIL_BACKEND == 'django.core.mail.backends.console.EmailBacken
         "Configure an SMTP or transactional email backend so verification codes are never written to stdout."
     )
 DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'STEW KNUST <noreply@stew.knust.edu.gh>')
+DEFAULT_REPLY_TO_EMAIL = os.getenv('DEFAULT_REPLY_TO_EMAIL', '').strip()
+EMAIL_TIMEOUT = max(1, int(os.getenv('EMAIL_TIMEOUT', '10')))
+BREVO_API_KEY = os.getenv('BREVO_API_KEY', '').strip()
+ANYMAIL = {
+    'BREVO_API_KEY': BREVO_API_KEY,
+    'REQUESTS_TIMEOUT': EMAIL_TIMEOUT,
+}
 EMAIL_HOST = os.getenv('EMAIL_HOST', 'smtp.gmail.com')
 EMAIL_PORT = int(os.getenv('EMAIL_PORT', '587'))
 EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', '')
@@ -371,6 +379,8 @@ def validate_runtime_settings(
     paystack_secret_key: str,
     paystack_allow_mock: bool,
     beta_email_allowlist,
+    email_backend: str = '',
+    brevo_api_key: str = '',
 ) -> None:
     """Enforce environment-specific startup safety invariants."""
     if app_env not in ('development', 'staging', 'production'):
@@ -380,6 +390,14 @@ def validate_runtime_settings(
             raise RuntimeError(f"DEBUG=True is forbidden when APP_ENV={app_env}.")
         if paystack_allow_mock:
             raise RuntimeError(f"PAYSTACK_ALLOW_MOCK=True is forbidden when APP_ENV={app_env}.")
+        if email_backend == 'django.core.mail.backends.console.EmailBackend':
+            raise RuntimeError(
+                f"EMAIL_BACKEND cannot be 'django.core.mail.backends.console.EmailBackend' when APP_ENV={app_env}."
+            )
+        if email_backend == 'anymail.backends.brevo.EmailBackend' and not str(brevo_api_key or '').strip():
+            raise RuntimeError(
+                "BREVO_API_KEY is required when EMAIL_BACKEND is 'anymail.backends.brevo.EmailBackend'."
+            )
     if app_env == 'staging' and str(paystack_secret_key or '').strip().startswith('sk_live_'):
         raise RuntimeError("APP_ENV=staging refuses live Paystack secret keys (sk_live_*). Use sk_test_*.")
     if app_env == 'production' and list(beta_email_allowlist or []):
@@ -392,6 +410,8 @@ validate_runtime_settings(
     paystack_secret_key=PAYSTACK_SECRET_KEY,
     paystack_allow_mock=PAYSTACK_ALLOW_MOCK,
     beta_email_allowlist=BETA_EMAIL_ALLOWLIST,
+    email_backend=EMAIL_BACKEND,
+    brevo_api_key=BREVO_API_KEY,
 )
 
 # ---------------------------------------------------------------------------
