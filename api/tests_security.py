@@ -5965,6 +5965,68 @@ class EmailDiagnosticsTests(TestCase):
         self.assertEqual(AuditEntry.objects.filter(action='admin_email_diagnostic_test').count(), 3)
 
 
+class VerifyUserCommandTests(TestCase):
+    def setUp(self):
+        self.unverified = User.objects.create_user(
+            email='vu.pending@st.knust.edu.gh', password='Password123',
+            full_name='VU Pending', reference_id='20996001', phone='0247000001',
+            hall='Unity Hall', verified=False, is_active=True,
+            verification_code_hash='hash_abc', verification_code_expires=timezone.now() + timedelta(minutes=15),
+        )
+        self.already_verified = User.objects.create_user(
+            email='vu.done@st.knust.edu.gh', password='Password123',
+            full_name='VU Done', reference_id='20996002', phone='0247000002',
+            hall='Unity Hall', verified=True, is_active=True,
+        )
+
+    def test_refuses_production_unknown_and_ineligible_emails(self):
+        from django.core.management import CommandError, call_command
+
+        with override_settings(APP_ENV='production'):
+            with self.assertRaises(CommandError):
+                call_command('verify_user', email=self.unverified.email)
+
+        with override_settings(APP_ENV='staging'):
+            for bad in ('unknown@st.knust.edu.gh', 'outsider@gmail.com'):
+                with self.assertRaises(CommandError):
+                    call_command('verify_user', email=bad)
+
+    @override_settings(APP_ENV='staging')
+    def test_dry_run_default_apply_sets_verified_clears_otp_writes_audit_and_is_idempotent(self):
+        from io import StringIO
+        from django.core.management import call_command
+        from api.models import AuditEntry
+
+        # Dry run changes nothing
+        out_dry = StringIO()
+        call_command('verify_user', email=self.unverified.email, stdout=out_dry)
+        self.unverified.refresh_from_db()
+        self.assertFalse(self.unverified.verified)
+        self.assertEqual(self.unverified.verification_code_hash, 'hash_abc')
+        self.assertIn('DRY RUN', out_dry.getvalue())
+
+        # --apply verifies, clears OTP hashes, writes AuditEntry(actor='cli'), prints no secrets
+        out_apply = StringIO()
+        call_command('verify_user', email=self.unverified.email, apply=True, stdout=out_apply)
+        self.unverified.refresh_from_db()
+        self.assertTrue(self.unverified.verified)
+        self.assertEqual(self.unverified.verification_code_hash, '')
+        self.assertIsNone(self.unverified.verification_code_expires)
+        entry = AuditEntry.objects.filter(
+            actor='cli', action='manual_staging_verification', entity_id=str(self.unverified.id)
+        ).first()
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry.extra.get('reason'), 'manual staging verification')
+        self.assertNotIn('Password', out_apply.getvalue())
+
+        # Idempotent on already-verified user
+        out_idem = StringIO()
+        call_command('verify_user', email=self.already_verified.email, apply=True, stdout=out_idem)
+        self.already_verified.refresh_from_db()
+        self.assertTrue(self.already_verified.verified)
+
+
+
 
 
 
