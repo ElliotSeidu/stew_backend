@@ -13,3 +13,7 @@ No secrets, passwords, API keys, or tokens are ever recorded in this log. Only v
   - Manual deploy `dep-dc59a049v7es739mocvg` (`staging` commit `f366f39`) succeeded and is **Live** (`gunicorn 23.0.0`, 0 `DisallowedHost` errors).
   - Live probe (`docs/staging-qa/phase3-render-live.txt`): `GET /api/health/` → `200 {"status":"ok"}`; `GET /api/admin/diagnostics/client-ip/` (unauth) → `401` (**`STG-02` closed**).
   - Safety note: Browser screenshots from the Render subagent were deleted from disk immediately.
+
+## Email Root-Cause Fix (2026-11-28)
+- **Phase 0 Inspection (`stew_backend`):** Confirmed `EMAIL_BACKEND`, `DEFAULT_FROM_EMAIL`, and `BREVO_API_KEY` present on Render (`EMAIL_TIMEOUT`, `ANYMAIL_BREVO_API_KEY`, `EMAIL_HOST*` absent). Render logs showed `No module named 'anymail'` on OTP sends.
+- **Safety note:** Browser screenshots from the Phase 0 Render/Brevo inspection subagent were deleted from disk immediately.

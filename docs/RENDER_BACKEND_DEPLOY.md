@@ -54,13 +54,11 @@
 | `PAYSTACK_SECRET_KEY` | `sk_test_...` | Human (Paystack Test Mode) | **Yes** |
 | `PAYSTACK_ALLOW_MOCK` | `False` | Render env | No |
 | `BETA_EMAIL_ALLOWLIST` | *(empty for students, or `a@gmail.com,b@outlook.com`)* | Human (staging only) | No |
-| `EMAIL_BACKEND` | `django.core.mail.backends.smtp.EmailBackend` | Render env | No |
-| `EMAIL_HOST` | `smtp-relay.brevo.com` | Human (SMTP provider) | No |
-| `EMAIL_PORT` | `587` | Human (SMTP provider) | No |
-| `EMAIL_HOST_USER` | `<smtp-login>` | Human (SMTP provider) | No |
-| `EMAIL_HOST_PASSWORD` | `<smtp-password-or-app-key>` | Human (SMTP provider) | **Yes** |
-| `EMAIL_USE_TLS` | `True` | Render env | No |
-| `DEFAULT_FROM_EMAIL` | `STEW Staging <noreply@example.com>` | Human (SMTP verified sender) | No |
+| `EMAIL_BACKEND` | `anymail.backends.brevo.EmailBackend` | Render env | No |
+| `EMAIL_TIMEOUT` | `10` | Render env | No |
+| `BREVO_API_KEY` | `xkeysib-...` *(v3 API key, NOT SMTP key)* | Human (Brevo) | **Yes** |
+| `DEFAULT_FROM_EMAIL` | `STEW Staging <verified-sender@gmail.com>` | Human (Brevo verified sender) | No |
+| `DEFAULT_REPLY_TO_EMAIL` | `verified-sender@gmail.com` | Human (optional) | No |
 | `JWT_ACCESS_TOKEN_LIFETIME_HOURS` | `12` | Render env | No |
 | `UNPAID_ORDER_TTL_MINUTES` | `30` | Render env | No |
 | `FAILED_LOGIN_RETENTION_DAYS` | `30` | Render env | No |
