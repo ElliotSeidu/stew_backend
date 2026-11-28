@@ -74,6 +74,8 @@ urlpatterns = [
     path('admin/refunds/attention/', views.admin_refunds_attention_view, name='admin_refunds_attention'),
     # TEMPORARY DIAGNOSTIC ENDPOINT — REMOVE BEFORE REAL LAUNCH.
     path('admin/diagnostics/client-ip/', views.admin_client_ip_diagnostics_view, name='admin_diagnostics_client_ip'),
+    path('admin/diagnostics/email/', views.admin_email_diagnostics_view, name='admin_diagnostics_email'),
+    path('admin/diagnostics/email/test/', views.admin_email_diagnostics_test_view, name='admin_diagnostics_email_test'),
 
     # Notifications & Analytics
     path('notifications/subscribe/', views.subscribe_push_view, name='subscribe_push'),

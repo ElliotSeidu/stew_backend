@@ -3212,3 +3212,93 @@ def admin_client_ip_diagnostics_view(request):
         'xffCount': xff_count,
         'clientIp': get_client_ip(request),
     })
+
+
+# TEMPORARY DIAGNOSTIC ENDPOINT — REMOVE BEFORE REAL LAUNCH.
+@api_view(['GET'])
+@authentication_classes([JWTAuthentication])
+@permission_classes([IsAdminUser])
+def admin_email_diagnostics_view(request):
+    """
+    TEMPORARY DIAGNOSTIC ENDPOINT — REMOVE BEFORE REAL LAUNCH.
+    Staging-only: returns non-secret email configuration metadata (never the API key).
+    """
+    if getattr(settings, 'APP_ENV', 'production') != 'staging':
+        return Response({'message': 'Email diagnostics are available in staging only.'}, status=status.HTTP_403_FORBIDDEN)
+    backend = str(getattr(settings, 'EMAIL_BACKEND', '') or '')
+    provider = 'brevo' if 'brevo' in backend.lower() else ('smtp' if 'smtp' in backend.lower() else 'other')
+    anymail_cfg = getattr(settings, 'ANYMAIL', {}) or {}
+    key_set = bool(str(anymail_cfg.get('BREVO_API_KEY') or getattr(settings, 'BREVO_API_KEY', '') or '').strip())
+    return Response({
+        'backendClass': backend,
+        'defaultFromEmail': str(getattr(settings, 'DEFAULT_FROM_EMAIL', '') or ''),
+        'timeoutSeconds': int(getattr(settings, 'EMAIL_TIMEOUT', 10)),
+        'apiKeyConfigured': key_set,
+        'provider': provider,
+    })
+
+
+# TEMPORARY DIAGNOSTIC ENDPOINT — REMOVE BEFORE REAL LAUNCH.
+@api_view(['POST'])
+@authentication_classes([JWTAuthentication])
+@permission_classes([IsAdminUser])
+def admin_email_diagnostics_test_view(request):
+    """
+    TEMPORARY DIAGNOSTIC ENDPOINT — REMOVE BEFORE REAL LAUNCH.
+    Staging-only: sends one test email only to the calling admin's email or an exact
+    BETA_EMAIL_ALLOWLIST address, rate-limited to 3/hour per admin.
+    """
+    if getattr(settings, 'APP_ENV', 'production') != 'staging':
+        return Response({'message': 'Email diagnostics are available in staging only.'}, status=status.HTTP_403_FORBIDDEN)
+
+    target = str((request.data or {}).get('to') or request.user.email).strip().lower()
+    allowed_targets = {str(request.user.email).strip().lower()} | {
+        str(e).strip().lower() for e in (getattr(settings, 'BETA_EMAIL_ALLOWLIST', ()) or ())
+    }
+    if not target or target not in allowed_targets:
+        return Response(
+            {'message': 'Diagnostic test emails may only be sent to your admin email or an allowlisted beta address.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if not check_rate_limit(f"admin_email_diag_{request.user.id}", limit=3, window_seconds=3600):
+        return Response({'message': 'Diagnostic email rate limit reached (3/hour).'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+
+    from_email = str(getattr(settings, 'DEFAULT_FROM_EMAIL', '') or '')
+    reply_to_addr = str(getattr(settings, 'DEFAULT_REPLY_TO_EMAIL', '') or '').strip() or from_email
+    msg = EmailMessage(
+        subject='STEW Staging Email Diagnostic Test',
+        body='This is a staging diagnostic test email from STEW.',
+        from_email=from_email,
+        to=[target],
+        reply_to=[reply_to_addr],
+    )
+    provider_status = None
+    message_id = None
+    error_class = None
+    ok = False
+    try:
+        msg.send(fail_silently=False)
+        ok = True
+        st = getattr(msg, 'anymail_status', None)
+        if st is not None:
+            provider_status = getattr(st, 'status', None)
+            message_id = getattr(st, 'message_id', None)
+    except Exception as exc:
+        error_class = type(exc).__name__
+        provider_status = getattr(exc, 'status_code', None)
+        logger.error("Admin diagnostic email failed: exc=%s status=%s", error_class, provider_status)
+
+    record_audit(
+        request.user.email,
+        'admin_email_diagnostic_test',
+        'email',
+        target,
+        {'ok': ok, 'providerStatus': provider_status, 'messageId': message_id, 'errorClass': error_class},
+    )
+    return Response({
+        'ok': ok,
+        'providerStatus': provider_status,
+        'messageId': message_id,
+        'errorClass': error_class,
+    }, status=status.HTTP_200_OK if ok else status.HTTP_502_BAD_GATEWAY)

@@ -5894,6 +5894,78 @@ class OtpEmailFailureHandlingTests(TestCase):
         self.assertFalse(sent[0][3])
 
 
+class EmailDiagnosticsTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.student = User.objects.create_user(
+            email='ediag.student@st.knust.edu.gh', password='Password123',
+            full_name='EDiag Student', reference_id='20995001', phone='0246000001',
+            hall='Unity Hall', verified=True, role='customer', account_type='customer',
+        )
+        cls.admin = User.objects.create_user(
+            email='ediag.admin@st.knust.edu.gh', password='Password123',
+            full_name='EDiag Admin', reference_id='20995002', phone='0246000002',
+            hall='Unity Hall', verified=True, role='admin', is_admin=True,
+        )
+
+    def setUp(self):
+        _RATE_LIMIT_CACHE.clear()
+        self.client = APIClient()
+
+    def test_refuses_non_admins_and_non_staging_environments(self):
+        with override_settings(APP_ENV='staging'):
+            self.assertEqual(self.client.get('/api/admin/diagnostics/email/').status_code, 401)
+            self.assertEqual(self.client.post('/api/admin/diagnostics/email/test/', {}, format='json').status_code, 401)
+            self.client.force_authenticate(user=self.student)
+            self.assertEqual(self.client.get('/api/admin/diagnostics/email/').status_code, 403)
+            self.assertEqual(self.client.post('/api/admin/diagnostics/email/test/', {}, format='json').status_code, 403)
+
+        self.client.force_authenticate(user=self.admin)
+        for env_name in ('production', 'development'):
+            with override_settings(APP_ENV=env_name):
+                self.assertEqual(self.client.get('/api/admin/diagnostics/email/').status_code, 403)
+                self.assertEqual(self.client.post('/api/admin/diagnostics/email/test/', {}, format='json').status_code, 403)
+
+    @override_settings(
+        APP_ENV='staging',
+        EMAIL_BACKEND='anymail.backends.brevo.EmailBackend',
+        DEFAULT_FROM_EMAIL='STEW Staging <sender@gmail.com>',
+        EMAIL_TIMEOUT=10,
+        BREVO_API_KEY='xkeysib-secret-never-leak',
+        BETA_EMAIL_ALLOWLIST=['beta.friend@gmail.com'],
+    )
+    def test_get_metadata_post_recipient_restriction_audit_and_rate_limit(self):
+        from django.core.mail import EmailMessage
+        from api.models import AuditEntry
+
+        self.client.force_authenticate(user=self.admin)
+        r_get = self.client.get('/api/admin/diagnostics/email/')
+        self.assertEqual(r_get.status_code, 200)
+        self.assertEqual(
+            set(r_get.json().keys()),
+            {'backendClass', 'defaultFromEmail', 'timeoutSeconds', 'apiKeyConfigured', 'provider'},
+        )
+        self.assertTrue(r_get.json()['apiKeyConfigured'])
+        self.assertEqual(r_get.json()['provider'], 'brevo')
+        self.assertNotIn('xkeysib-secret-never-leak', r_get.content.decode('utf-8'))
+
+        # Non-admin, non-allowlisted recipient refused
+        r_bad = self.client.post('/api/admin/diagnostics/email/test/', {'to': 'stranger@gmail.com'}, format='json')
+        self.assertEqual(r_bad.status_code, 400)
+
+        # Calling admin email + allowlisted email allowed up to 3/hour; 4th -> 429
+        with patch.object(EmailMessage, 'send', return_value=1):
+            for target in (self.admin.email, 'beta.friend@gmail.com', self.admin.email):
+                r_ok = self.client.post('/api/admin/diagnostics/email/test/', {'to': target}, format='json')
+                self.assertEqual(r_ok.status_code, 200, r_ok.data)
+                self.assertEqual(set(r_ok.json().keys()), {'ok', 'providerStatus', 'messageId', 'errorClass'})
+            r_429 = self.client.post('/api/admin/diagnostics/email/test/', {'to': self.admin.email}, format='json')
+            self.assertEqual(r_429.status_code, 429)
+
+        self.assertEqual(AuditEntry.objects.filter(action='admin_email_diagnostic_test').count(), 3)
+
+
+
 
 
 
