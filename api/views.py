@@ -9,7 +9,7 @@ from datetime import timedelta
 from decimal import Decimal, ROUND_HALF_UP, InvalidOperation
 from urllib.parse import urlparse
 from django.conf import settings
-from django.core.mail import send_mail
+from django.core.mail import EmailMessage, send_mail
 from django.db import models, transaction
 from django.db.models import Avg, Count, Sum, Min, Max, Exists, OuterRef
 from django.db.models.functions import ExtractWeekDay
@@ -264,10 +264,21 @@ def _paystack_mock_allowed() -> bool:
     return bool(getattr(settings, 'DEBUG', False) and getattr(settings, 'PAYSTACK_ALLOW_MOCK', False))
 
 
+class EmailDispatchError(Exception):
+    """Raised when sending an OTP or transactional email fails."""
+
+
+def _email_dispatch_failed_response():
+    return Response(
+        {'message': "We couldn't send the email. Please try again in a minute."},
+        status=status.HTTP_503_SERVICE_UNAVAILABLE,
+    )
+
+
 def _dispatch_otp_email(email: str, code: str, purpose: str) -> None:
     """Sends a 6-digit OTP email via Django's configured EMAIL_BACKEND.
     In local console development (DEBUG=True + console backend), prints a banner for local testing.
-    Never logs or prints OTP codes in production.
+    Never logs or prints OTP codes or API keys in production.
     """
     is_dev_console = (
         getattr(settings, 'DEBUG', False)
@@ -282,21 +293,39 @@ def _dispatch_otp_email(email: str, code: str, purpose: str) -> None:
             f"{'=' * 64}\n"
         )
         print(banner, flush=True)
+    from_email = getattr(settings, 'DEFAULT_FROM_EMAIL', 'STEW KNUST <noreply@stew.knust.edu.gh>')
+    reply_to_addr = str(getattr(settings, 'DEFAULT_REPLY_TO_EMAIL', '') or '').strip() or from_email
+    msg = EmailMessage(
+        subject=f"Your STEW {purpose} code: {code}",
+        body=(
+            f"Hi there,\n\n"
+            f"Your 6-digit STEW {purpose.lower()} code is:\n\n"
+            f"    {code}\n\n"
+            f"This code expires in 15 minutes. If you did not request this, you can ignore this email.\n"
+        ),
+        from_email=from_email,
+        to=[email],
+        reply_to=[reply_to_addr],
+    )
     try:
-        send_mail(
-            subject=f"Your STEW {purpose} code: {code}",
-            message=(
-                f"Hi there,\n\n"
-                f"Your 6-digit STEW {purpose.lower()} code is:\n\n"
-                f"    {code}\n\n"
-                f"This code expires in 15 minutes. If you did not request this, you can ignore this email.\n"
-            ),
-            from_email=getattr(settings, 'DEFAULT_FROM_EMAIL', 'noreply@stew.knust.edu.gh'),
-            recipient_list=[email],
-            fail_silently=True,
-        )
+        msg.send(fail_silently=False)
+        anymail_status = getattr(msg, 'anymail_status', None)
+        if anymail_status is not None:
+            logger.info(
+                "Dispatched OTP email (%s): message_id=%s status=%s",
+                purpose,
+                getattr(anymail_status, 'message_id', None),
+                getattr(anymail_status, 'status', None),
+            )
     except Exception as exc:
-        logger.error("Failed to dispatch OTP email to %s: %s", email, exc)
+        provider_status = getattr(exc, 'status_code', None)
+        logger.error(
+            "Failed to dispatch OTP email (%s): exc=%s provider_status=%s",
+            purpose,
+            type(exc).__name__,
+            provider_status,
+        )
+        raise EmailDispatchError(type(exc).__name__) from exc
 
 
 
@@ -402,7 +431,10 @@ def register_view(request):
 
         record_audit(user.email, 'account_registered', 'user', user.id, {'accountType': account_type})
 
-    _dispatch_otp_email(email, code, 'Email Verification')
+    try:
+        _dispatch_otp_email(email, code, 'Email Verification')
+    except EmailDispatchError:
+        return _email_dispatch_failed_response()
     return Response({'email': email, 'ok': True}, status=status.HTTP_201_CREATED)
 
 
@@ -478,7 +510,10 @@ def resend_code_view(request):
         user.verification_code_hash = hash_token(code)
         user.verification_code_expires = dj_timezone.now() + timedelta(minutes=15)
         user.save(update_fields=['verification_code_hash', 'verification_code_expires'])
-        _dispatch_otp_email(email, code, 'Email Verification (Resend)')
+        try:
+            _dispatch_otp_email(email, code, 'Email Verification (Resend)')
+        except EmailDispatchError:
+            return _email_dispatch_failed_response()
     except User.DoesNotExist:
         # Prevent email enumeration
         pass
@@ -541,7 +576,10 @@ def login_view(request):
         user.verification_code_hash = hash_token(code)
         user.verification_code_expires = dj_timezone.now() + timedelta(minutes=15)
         user.save(update_fields=['verification_code_hash', 'verification_code_expires'])
-        _dispatch_otp_email(email, code, 'Email Verification')
+        try:
+            _dispatch_otp_email(email, code, 'Email Verification')
+        except EmailDispatchError:
+            return _email_dispatch_failed_response()
         return Response({'code': 'unverified', 'message': 'Please verify your email first'}, status=status.HTTP_400_BAD_REQUEST)
 
     token = generate_jwt_token(user)
@@ -569,7 +607,10 @@ def request_login_code_view(request):
         user.login_code_hash = hash_token(code)
         user.login_code_expires = dj_timezone.now() + timedelta(minutes=10)
         user.save(update_fields=['login_code_hash', 'login_code_expires'])
-        _dispatch_otp_email(email, code, 'One-Time Login Code')
+        try:
+            _dispatch_otp_email(email, code, 'One-Time Login Code')
+        except EmailDispatchError:
+            return _email_dispatch_failed_response()
     except User.DoesNotExist:
         # Never reveal account presence or bypass email verification
         pass
@@ -642,7 +683,10 @@ def forgot_password_view(request):
         user.reset_code_hash = hash_token(code)
         user.reset_code_expires = dj_timezone.now() + timedelta(minutes=15)
         user.save(update_fields=['reset_code_hash', 'reset_code_expires'])
-        _dispatch_otp_email(email, code, 'Password Reset Code')
+        try:
+            _dispatch_otp_email(email, code, 'Password Reset Code')
+        except EmailDispatchError:
+            return _email_dispatch_failed_response()
     except User.DoesNotExist:
         pass
 

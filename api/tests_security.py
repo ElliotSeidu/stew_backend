@@ -5820,6 +5820,81 @@ class EmailBackendAndGuardsTests(TestCase):
         )
 
 
+class OtpEmailFailureHandlingTests(TestCase):
+    def setUp(self):
+        _RATE_LIMIT_CACHE.clear()
+        self.client = APIClient()
+
+    @override_settings(
+        APP_ENV='staging',
+        DEBUG=False,
+        DEFAULT_FROM_EMAIL='STEW Staging <sender@gmail.com>',
+        DEFAULT_REPLY_TO_EMAIL='reply@gmail.com',
+    )
+    def test_register_and_resend_return_503_on_send_failure_and_allow_retry_without_duplicate_error(self):
+        from django.core.mail import EmailMessage
+
+        with patch.object(EmailMessage, 'send', side_effect=RuntimeError('Brevo HTTP 401')):
+            r_reg = self.client.post('/api/auth/register/', {
+                'email': 'otpfail.student@st.knust.edu.gh',
+                'password': 'StrongPassword123!',
+                'fullName': 'OTP Fail Student',
+                'referenceId': '20994001',
+                'phone': '0245000001',
+                'hall': 'Unity Hall',
+                'accountType': 'customer',
+            }, format='json')
+        self.assertEqual(r_reg.status_code, 503, r_reg.data)
+        self.assertEqual(r_reg.json(), {'message': "We couldn't send the email. Please try again in a minute."})
+
+        # Unverified user can immediately resend once provider recovers (no duplicate-email lock)
+        with patch.object(EmailMessage, 'send', return_value=1) as mock_send:
+            r_resend = self.client.post('/api/auth/resend-code/', {
+                'email': 'otpfail.student@st.knust.edu.gh',
+            }, format='json')
+        self.assertEqual(r_resend.status_code, 200, r_resend.data)
+        self.assertEqual(mock_send.call_count, 1)
+
+    @override_settings(
+        APP_ENV='staging',
+        DEBUG=False,
+        DEFAULT_FROM_EMAIL='STEW Staging <sender@gmail.com>',
+        DEFAULT_REPLY_TO_EMAIL='reply@gmail.com',
+    )
+    def test_login_code_and_forgot_password_return_503_on_send_failure_and_set_reply_to(self):
+        from django.core.mail import EmailMessage
+        User.objects.create_user(
+            email='otpfail.ok@st.knust.edu.gh', password='StrongPassword123!',
+            full_name='OTP OK', reference_id='20994002', phone='0245000002',
+            hall='Unity Hall', verified=True, role='customer', account_type='customer',
+        )
+
+        with patch.object(EmailMessage, 'send', side_effect=RuntimeError('timeout')):
+            r_lc = self.client.post('/api/auth/login-code/request/', {'email': 'otpfail.ok@st.knust.edu.gh'}, format='json')
+            self.assertEqual(r_lc.status_code, 503)
+            self.assertEqual(r_lc.json(), {'message': "We couldn't send the email. Please try again in a minute."})
+
+            r_fp = self.client.post('/api/auth/forgot-password/', {'email': 'otpfail.ok@st.knust.edu.gh'}, format='json')
+            self.assertEqual(r_fp.status_code, 503)
+            self.assertEqual(r_fp.json(), {'message': "We couldn't send the email. Please try again in a minute."})
+
+        # Verify Reply-To & From on EmailMessage
+        sent = []
+        def capture_send(msg_self, fail_silently=False):
+            sent.append((msg_self.from_email, msg_self.reply_to, msg_self.subject, fail_silently))
+            return 1
+
+        with patch.object(EmailMessage, 'send', autospec=True, side_effect=capture_send):
+            r_ok = self.client.post('/api/auth/forgot-password/', {'email': 'otpfail.ok@st.knust.edu.gh'}, format='json')
+        self.assertEqual(r_ok.status_code, 200)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][0], 'STEW Staging <sender@gmail.com>')
+        self.assertEqual(sent[0][1], ['reply@gmail.com'])
+        self.assertIn('Password Reset Code', sent[0][2])
+        self.assertFalse(sent[0][3])
+
+
+
 
 
 
