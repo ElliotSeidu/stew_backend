@@ -39,7 +39,13 @@ Run `.\scripts\brevo_direct_test.ps1` locally to test your Brevo v3 API key and 
 
 ---
 
-## 4. Pending Live Verification (Awaiting Human Steps)
+## 4. Verification Results
+- **SQLite full suite:** `190` tests passed (`OK`, `skipped=4` PG16-only concurrency tests)
+- **PostgreSQL 16 full suite:** `190` tests passed (`OK`, `0` skipped)
+- **Local invalid-provider-key check:** `2.19s` → `AnymailRequestsAPIError`, `provider_status=401`, clean `EmailDispatchError` (no hang, no OTP/key leak)
+- **Frontend (`stew` `staging` @ `1089550`):** `npm run lint` (`0` errors, `11` warnings), `npm run build` fails without `VITE_API_URL` and passes for staging
+
+## 5. Pending Live Verification (Awaiting Human Steps)
 - Run `scripts/brevo_direct_test.ps1` and confirm Brevo onboarding/activation + Authorised IPs off.
 - Update Render `DEFAULT_FROM_EMAIL` to your Brevo-verified sender email (never `hello@stew.com` or `@st.knust.edu.gh`) and `EMAIL_TIMEOUT=10`.
 - Test `POST /api/admin/diagnostics/email/test/` and live signup/resend/login-code/reset with personal + student inboxes.
