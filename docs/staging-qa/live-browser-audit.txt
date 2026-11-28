@@ -1,0 +1,44 @@
+STEW Staging Live Browser & Render Log Audit (2026-11-28)
+=========================================================
+
+Frontend: https://stewfrontend.vercel.app (stew staging @ 80945e3)
+Backend:  https://stew-backend.onrender.com (stew_backend staging @ 1a8c545)
+
+1. Issues Identified & Fixed (Frontend)
+---------------------------------------
+- Issue: Inline <script> in stew/index.html triggered CSP Report-Only violation
+  (`script-src 'self' https://js.paystack.co`).
+  Fix: Moved theme initialization IIFE to `stew/public/theme-init.js` and
+  referenced `<script src="/theme-init.js"></script>` (commit 80945e3).
+- Issue: Duplicate `<link rel="manifest" href="/manifest.webmanifest">` in <head>
+  (`manifestCount=2`) caused by manual link in `stew/index.html` plus
+  `VitePWA` automatic injection.
+  Fix: Removed manual `<link rel="manifest">` from `stew/index.html` (commit 80945e3).
+- Note on `inspector.b9415ea5.js:406 [Violation] Permissions policy violation: unload`:
+  From a local browser extension (`inspector.*`), not STEW source code.
+
+2. Post-Fix Live Frontend Verification (`80945e3`)
+--------------------------------------------------
+Routes tested on desktop (1280x800) and mobile (375x812): `/`, `/app/login`, `/app/signup`
+- HTTP status: 200 on all 3 routes (desktop & mobile)
+- `/theme-init.js`: HTTP 200 (`resourceType: script`) on page load; local `dist/index.html` verified to contain 0 inline `<script>` blocks
+- Manifest: `manifestCount=1` (`<link rel="manifest" href="/manifest.webmanifest">`); `/manifest.webmanifest` and all 4 PWA icons return HTTP 200
+- Console errors: 0 across all 3 routes (desktop & mobile)
+- Network failures / CORS / 4xx / 5xx on page loads: 0 (`POST /api/analytics/events/` -> 200, `GET /api/meals/` -> 200)
+- Staging banner: visible on all 3 routes (desktop & mobile)
+- Robots meta & header: `<meta name="robots" content="noindex, nofollow">` and `x-robots-tag: noindex, nofollow` present
+- Backend health check: `GET https://stew-backend.onrender.com/api/health/` -> HTTP 200 `{"status":"ok"}`
+
+3. Render Logs Audit (`stew_backend`, Logs ONLY — no env vars accessed)
+-----------------------------------------------------------------------
+Cause of `POST /api/auth/register/` -> HTTP 503 ("We couldn't send the email. Please try again in a minute."):
+- `2026-11-28 14:25:01,128 ERROR views Failed to dispatch OTP email (Email Verification): exc=AnymailRequestsAPIError provider_status=401`
+- `2026-11-28 14:25:01,130 ERROR log Service Unavailable: /api/auth/register/`
+- `14:25:01 [d64fk] "POST /api/auth/register/ HTTP/1.1" 503 71 "https://stewfrontend.vercel.app/"`
+
+Diagnosis:
+- `django-anymail` is installed and calling Brevo's HTTP API v3, but Brevo rejected the credential with HTTP `401` (`provider_status=401`).
+- Action required by human in Render Environment Variables for `stew_backend`:
+  1. Ensure `BREVO_API_KEY` is a valid Brevo **v3 API key** (starts with `xkeysib-`, NOT an SMTP key `xsmtpsib-`).
+  2. Ensure `DEFAULT_FROM_EMAIL` is set to the verified sender email address in Brevo (not `hello@stew.com`).
+  3. Trigger a manual deploy / restart on Render after saving environment variables, then re-test `/app/signup`.
