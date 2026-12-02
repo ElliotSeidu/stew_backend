@@ -172,6 +172,9 @@ REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
         'api.authentication.JWTAuthentication',
     ],
+    # Deny by default: a new view that forgets @permission_classes must not be public.
+    # Every routed view declares its own permission explicitly (see api/tests_hardening.py).
+    'DEFAULT_PERMISSION_CLASSES': ['rest_framework.permissions.IsAuthenticated'],
     'DEFAULT_RENDERER_CLASSES': [
         'rest_framework.renderers.JSONRenderer',
     ],
