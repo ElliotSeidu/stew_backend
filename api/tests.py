@@ -1,9 +1,7 @@
-import time
 from django.test import TestCase, override_settings
-from django.utils import timezone
 from rest_framework.test import APIClient
 from api.models import User, Vendor, Meal, Order, Review
-from api.security import generate_jwt_token, hash_token, _RATE_LIMIT_CACHE
+from api.security import generate_jwt_token, _RATE_LIMIT_CACHE
 
 
 class SecurityAnalystAndKNUSTPolicyTests(TestCase):
