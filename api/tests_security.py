@@ -2648,7 +2648,6 @@ class EscrowReleaseGuardTests(TestCase):
         self.assertEqual(o_rels.collected_via, 'student_confirmed')
 
 
-from rest_framework.test import APIClient
 from django.test import TestCase as _DjangoTestCase
 
 
@@ -5473,9 +5472,7 @@ class BetaEmailAllowlistTests(TestCase):
 
     @override_settings(APP_ENV='staging', BETA_EMAIL_ALLOWLIST=['friend@gmail.com'])
     def test_staging_allowlist_works_across_all_auth_flows_and_rejects_lookalikes(self):
-        import re
         from api.validators import clean_knust_email, is_allowed_email
-        from api.models import User
         from rest_framework.exceptions import ValidationError as DRFValidationError
 
         # Normalization & lookalike checks
