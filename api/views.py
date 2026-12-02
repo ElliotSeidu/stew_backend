@@ -1573,7 +1573,7 @@ def initiate_refund(order_id: str, reason: str, actor_email: str) -> Order:
                 fail_silently=True,
             )
         except Exception:
-            pass
+            logger.warning("Refund update email could not be sent for order %s", order_id)
     return order
 
 @api_view(['POST'])
