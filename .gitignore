@@ -44,3 +44,6 @@ Thumbs.db
 
 # Local throwaway staging QA accounts (never commit)
 .staging-test-accounts.env
+
+# Web Push keys (generate_vapid_keys)
+.vapid-keys.env

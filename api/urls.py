@@ -78,6 +78,7 @@ urlpatterns = [
     path('admin/diagnostics/email/test/', views.admin_email_diagnostics_test_view, name='admin_diagnostics_email_test'),
 
     # Notifications & Analytics
+    path('notifications/config/', views.push_config_view, name='push_config'),
     path('notifications/subscribe/', views.subscribe_push_view, name='subscribe_push'),
     path('notifications/unsubscribe/', views.unsubscribe_push_view, name='unsubscribe_push'),
     path('analytics/events/', views.analytics_event_view, name='analytics_events'),

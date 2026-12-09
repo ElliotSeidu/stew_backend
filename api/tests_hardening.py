@@ -10,7 +10,7 @@ from api import urls as api_urls
 PUBLIC = {
     'health', 'register', 'verify_email', 'resend_code', 'login', 'forgot_password', 'reset_password',
     'request_login_code', 'login_with_code', 'check_reference', 'vendors_list', 'vendor_detail',
-    'vendor_reviews', 'meals_list', 'order_policy', 'paystack_webhook', 'analytics_events',
+    'vendor_reviews', 'meals_list', 'order_policy', 'paystack_webhook', 'analytics_events', 'push_config',
 }
 
 
