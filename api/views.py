@@ -43,6 +43,7 @@ from api.security import (
     generate_jwt_token, check_rate_limit, revoke_jwt_token, get_client_ip
 )
 from api.validators import clean_knust_email, validate_student_ref_id, validate_ghana_phone
+from api.push import push_enabled, send_push
 
 logger = logging.getLogger(__name__)
 
@@ -1429,6 +1430,23 @@ def cancel_order_view(request, pk):
         order.save(update_fields=['cancelled_at', 'payment_status'])
         _restore_order_stock(order)
         record_audit(user.email, 'order_cancelled', 'order', order.id, {'status': 'cancelled'})
+        if is_order_vendor and not is_owner and order.customer_id:
+            send_push(
+                [order.customer_id],
+                'Order cancelled by the kitchen',
+                f"{order.vendor_name} cancelled order {order.id}."
+                + (' Your full refund is on its way.' if was_paid else ''),
+                url=f'/app/orders/{order.id}',
+                tag=f'order-{order.id}',
+            )
+        elif is_owner and was_paid and order.vendor_id and order.vendor and order.vendor.user_id:
+            send_push(
+                [order.vendor.user_id],
+                f'Order {order.id} cancelled',
+                'The student cancelled before you started. Nothing to cook for this one.',
+                url='/app/vendor',
+                tag=f'order-{order.id}',
+            )
 
     if was_paid and getattr(settings, 'PAYSTACK_SECRET_KEY', '') and order.payment_reference:
         order = initiate_refund(order.id, reason='order_cancelled', actor_email=user.email)
@@ -1714,17 +1732,18 @@ def _send_vendor_push(order) -> int:
     vendor_user_id = order.vendor.user_id if (order.vendor_id and order.vendor) else None
     if not vendor_user_id:
         return 0
-    subs = list(PushSubscription.objects.filter(user_id=vendor_user_id).values_list('endpoint', flat=True))
+    subs = PushSubscription.objects.filter(user_id=vendor_user_id).count()
     if not subs:
         return 0
-    payload = {
-        'title': f"New paid order {order.id}",
-        'body': f"{order.customer_name} ordered from {order.vendor_name} (GH\u20b5 {Decimal(str(order.total or 0)):.2f})",
-        'url': '/app/vendor',
-        'tag': f"order-{order.id}",
-    }
-    logger.info("Dispatching vendor push notification for %s to %d endpoint(s): %s", order.id, len(subs), payload['title'])
-    return len(subs)
+    lines = len(order.lines or [])
+    send_push(
+        [vendor_user_id],
+        f"New paid order {order.id}",
+        f"{lines} item line{'s' if lines != 1 else ''}, GH\u20b5 {Decimal(str(order.subtotal or 0)):.2f} for you. Open your kitchen to start.",
+        url='/app/vendor',
+        tag=f"order-{order.id}",
+    )
+    return subs
 
 
 def _notify_vendor_order_paid(order) -> None:
@@ -2336,6 +2355,14 @@ def set_prep_stage_view(request, pk):
         order.prep_stage = stage
         order.prep_at = prep_at
         order.save(update_fields=['prep_stage', 'prep_at'])
+        if stage == 'ready' and order.customer_id:
+            send_push(
+                [order.customer_id],
+                'Your food is ready',
+                f"Order {order.id} from {order.vendor_name} is ready. Meet the chef and show your pickup code.",
+                url=f'/app/orders/{order.id}',
+                tag=f'order-{order.id}',
+            )
     return Response(OrderSerializer(order, context={'request': request}).data)
 
 
@@ -2984,6 +3011,14 @@ def unsubscribe_push_view(request):
     if endpoint:
         PushSubscription.objects.filter(endpoint=endpoint, user=request.user).delete()
     return Response({'ok': True})
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def push_config_view(request):
+    """Public VAPID key for browser subscriptions; enabled is false until the server keys are set."""
+    enabled = push_enabled()
+    return Response({'enabled': enabled, 'publicKey': settings.VAPID_PUBLIC_KEY if enabled else ''})
 
 
 @api_view(['POST'])

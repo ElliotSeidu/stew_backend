@@ -321,6 +321,11 @@ EMAIL_USE_TLS = os.getenv('EMAIL_USE_TLS', 'True').lower() in ('true', '1', 'yes
 # ---------------------------------------------------------------------------
 # Paystack API Keys (never commit real keys to version control)
 # ---------------------------------------------------------------------------
+# Web Push (VAPID). Both keys empty = push disabled. Generate with: python manage.py generate_vapid_keys
+VAPID_PUBLIC_KEY = os.getenv('VAPID_PUBLIC_KEY', '').strip()
+VAPID_PRIVATE_KEY = os.getenv('VAPID_PRIVATE_KEY', '').strip()
+VAPID_SUBJECT = os.getenv('VAPID_SUBJECT', 'mailto:noreply@stew.knust.edu.gh').strip()
+
 PAYSTACK_PUBLIC_KEY = os.getenv('PAYSTACK_PUBLIC_KEY', '')
 PAYSTACK_SECRET_KEY = os.getenv('PAYSTACK_SECRET_KEY', '')
 # Simulated payments (no Paystack call) are only ever allowed in DEBUG unless explicitly opted in.
