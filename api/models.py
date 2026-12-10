@@ -279,6 +279,12 @@ class PushSubscription(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
 
+class DishAlert(models.Model):
+    """A student asked to be told once when food is published (used while the menu is empty)."""
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='dish_alert')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
 class AuditEntry(models.Model):
     id = models.CharField(max_length=64, primary_key=True)
     actor = models.CharField(max_length=150)
