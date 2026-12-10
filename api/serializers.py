@@ -115,7 +115,7 @@ class MealSerializer(serializers.ModelSerializer):
         model = Meal
         fields = [
             'id', 'vendorId', 'vendorName', 'hall', 'name', 'desc',
-            'price', 'cat', 'left', 'kinds', 'image', 'portion',
+            'price', 'cat', 'left', 'kinds', 'allergens', 'diet', 'image', 'portion',
             'rating', 'reviews', 'open', 'batch', 'on'
         ]
         read_only_fields = fields

@@ -124,6 +124,19 @@ def _terminal_order_response(order):
     return None
 
 
+ALLERGENS = ('fish', 'shellfish', 'groundnuts', 'tree_nuts', 'eggs', 'milk', 'gluten', 'soy')
+DIETS = ('vegetarian', 'vegan', 'spicy')
+
+
+def _clean_tags(raw, allowed, field):
+    """Keep only known tags; reject anything that is not a list."""
+    if raw in (None, ''):
+        return []
+    if not isinstance(raw, list):
+        raise ValidationError({field: 'Send a list.'})
+    return sorted({str(t).strip().lower() for t in raw if str(t).strip().lower() in allowed})
+
+
 def order_cutoff_at(vendor, pickup_day):
     """When orders for `pickup_day` (YYYY-MM-DD) close for this kitchen, or None if it has no cut-off."""
     if vendor is None or vendor.cutoff_days is None:
@@ -1002,6 +1015,8 @@ def meals_list_view(request):
         price = _safe_price(data.get('price'))
         left = _safe_int(data.get('stock') if data.get('stock') not in (None, '') else data.get('left'), 0, 9999, 'stock', default=10)
         image = _sanitize_media_url(data.get('image'), max_len=600000)
+        allergens = _clean_tags(data.get('allergens'), ALLERGENS, 'allergens')
+        diet = _clean_tags(data.get('diet'), DIETS, 'diet')
     except ValidationError as e:
         return Response({'errors': e.detail, 'message': 'Please check the dish details.'}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -1015,6 +1030,8 @@ def meals_list_view(request):
         cat=escape(str(data.get('cat', 'Soups')))[:64],
         left=left,
         image=image,
+        allergens=allergens,
+        diet=diet,
         on=True
     )
     record_audit(user.email, 'meal_created', 'meal', meal.id, {'name': meal.name})
@@ -1080,6 +1097,10 @@ def meal_detail_view(request, pk):
             meal.on = data['on'] is True or str(data['on']).lower() in ('true', '1')
         if 'image' in data:
             meal.image = _sanitize_media_url(data['image'], max_len=600000)
+        if 'allergens' in data:
+            meal.allergens = _clean_tags(data['allergens'], ALLERGENS, 'allergens')
+        if 'diet' in data:
+            meal.diet = _clean_tags(data['diet'], DIETS, 'diet')
     except ValidationError as e:
         return Response({'errors': e.detail, 'message': 'Please check the dish details.'}, status=status.HTTP_400_BAD_REQUEST)
 

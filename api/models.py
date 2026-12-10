@@ -115,6 +115,10 @@ class Meal(models.Model):
     cat = models.CharField(max_length=64, default='Soups')
     left = models.IntegerField(default=10)
     kinds = models.JSONField(default=list, blank=True)
+    # Declared by the kitchen. Allergens: fish, shellfish, groundnuts, tree_nuts, eggs, milk, gluten, soy.
+    # Diet: vegetarian, vegan, spicy.
+    allergens = models.JSONField(default=list, blank=True)
+    diet = models.JSONField(default=list, blank=True)
     image = models.TextField(blank=True, default='')
     portion = models.CharField(max_length=100, default='Single portion')
     on = models.BooleanField(default=True)
