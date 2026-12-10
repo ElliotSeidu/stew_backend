@@ -458,6 +458,12 @@ def register_view(request):
                 verification_code_hash=code_hash,
                 verification_code_expires=expires_at,
             )
+            ref = str(request.data.get('referralCode') or '').strip().upper()[:16]
+            if ref:
+                referrer = User.objects.filter(referral_code=ref).exclude(id=user.id).first()
+                if referrer:
+                    user.referred_by = referrer
+                    user.save(update_fields=['referred_by'])
 
             # If creating a vendor, setup initial vendor record (inactive until email is verified)
             if wants_vendor and kitchen_name:
@@ -1139,6 +1145,43 @@ def _standing_order_json(so):
         'weekday': so.weekday, 'weekdayName': WEEKDAYS[so.weekday], 'pickupSlot': so.pickup_slot,
         'active': so.active, 'lines': lines, 'createdAt': int(so.created_at.timestamp() * 1000),
     }
+
+
+_REF_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'  # no 0/O/1/I
+
+
+def _ensure_referral_code(user):
+    if user.referral_code:
+        return user.referral_code
+    for _ in range(10):
+        code = 'STEW' + ''.join(secrets.choice(_REF_ALPHABET) for _ in range(5))
+        if not User.objects.filter(referral_code=code).exists():
+            User.objects.filter(id=user.id, referral_code__isnull=True).update(referral_code=code)
+            user.refresh_from_db(fields=['referral_code'])
+            return user.referral_code
+    raise RuntimeError('Could not allocate a referral code')
+
+
+@api_view(['GET'])
+@authentication_classes([JWTAuthentication])
+@permission_classes([IsStudentUser])
+def my_referrals_view(request):
+    """My invite code and how many students joined with it (counts only, no names)."""
+    code = _ensure_referral_code(request.user)
+    joined = User.objects.filter(referred_by=request.user)
+    return Response({'code': code, 'joined': joined.count(), 'verified': joined.filter(verified=True).count()})
+
+
+@api_view(['GET'])
+@authentication_classes([JWTAuthentication])
+@permission_classes([IsAdminUser])
+def admin_referrals_view(request):
+    """Leaderboard of who brought in the most verified students."""
+    rows = (User.objects.filter(referrals__isnull=False)
+            .annotate(ref_joined=Count('referrals', distinct=True),
+                      ref_verified=Count('referrals', filter=models.Q(referrals__verified=True), distinct=True))
+            .order_by('-ref_verified', '-ref_joined')[:50])
+    return Response([{'name': u.full_name, 'code': u.referral_code, 'hall': u.hall, 'joined': u.ref_joined, 'verified': u.ref_verified} for u in rows])
 
 
 @api_view(['GET', 'POST'])

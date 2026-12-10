@@ -30,6 +30,8 @@ urlpatterns = [
     # Orders & Escrow
     path('orders/', views.orders_view, name='orders'),
     path('standing-orders/', views.standing_orders_view, name='standing_orders'),
+    path('referrals/me/', views.my_referrals_view, name='my_referrals'),
+    path('admin/referrals/', views.admin_referrals_view, name='admin_referrals'),
     path('standing-orders/<str:pk>/', views.standing_order_detail_view, name='standing_order_detail'),
     path('orders/policy/', views.order_policy_view, name='order_policy'),
     path('orders/<str:pk>/', views.order_detail_view, name='order_detail'),

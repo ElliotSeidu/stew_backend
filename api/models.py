@@ -45,6 +45,9 @@ class User(AbstractBaseUser, PermissionsMixin):
     payout = models.CharField(max_length=32, blank=True, default='')
     logo = models.TextField(blank=True, default='')
     
+    # Referrals are tracked only (no rewards): who brought whom to STEW.
+    referral_code = models.CharField(max_length=16, unique=True, null=True, blank=True)
+    referred_by = models.ForeignKey('self', on_delete=models.SET_NULL, null=True, blank=True, related_name='referrals')
     is_vendor = models.BooleanField(default=False)
     is_admin = models.BooleanField(default=False)
     is_staff = models.BooleanField(default=False)
