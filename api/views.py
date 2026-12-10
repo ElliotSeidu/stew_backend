@@ -44,7 +44,7 @@ from api.security import (
 )
 from api.validators import clean_knust_email, validate_student_ref_id, validate_ghana_phone
 from api.push import push_enabled, send_push
-from api.models import DishAlert, MealWaitlist
+from api.models import DishAlert, MealWaitlist, StandingOrder
 
 logger = logging.getLogger(__name__)
 
@@ -1088,6 +1088,72 @@ def meal_detail_view(request, pk):
     if was_sold_out and meal.left > 0:
         _notify_meal_waitlist([meal.id])
     return Response(MealSerializer(meal).data)
+
+
+WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+MAX_STANDING_ORDERS = 5
+
+
+def _standing_order_json(so):
+    meals = {m.id: m for m in Meal.objects.filter(id__in=[str(line.get('mealId')) for line in so.lines or []])}
+    lines = []
+    for line in so.lines or []:
+        meal = meals.get(str(line.get('mealId')))
+        lines.append({
+            'mealId': str(line.get('mealId')), 'qty': int(line.get('qty') or 1), 'note': str(line.get('note') or '')[:80],
+            'name': meal.name if meal else 'No longer on the menu',
+            'price': float(meal.price) if meal else None,
+            'available': bool(meal and meal.on and meal.left > 0 and meal.vendor_id == so.vendor_id),
+        })
+    return {
+        'id': so.id, 'vendorId': so.vendor_id, 'vendorName': so.vendor.name, 'vendorOpen': so.vendor.open and so.vendor.active,
+        'weekday': so.weekday, 'weekdayName': WEEKDAYS[so.weekday], 'pickupSlot': so.pickup_slot,
+        'active': so.active, 'lines': lines, 'createdAt': int(so.created_at.timestamp() * 1000),
+    }
+
+
+@api_view(['GET', 'POST'])
+@authentication_classes([JWTAuthentication])
+@permission_classes([IsStudentUser])
+def standing_orders_view(request):
+    """GET: my weekly orders. POST {orderId}: repeat one of my past orders every week (reminder only, never auto-charged)."""
+    if request.method == 'GET':
+        items = StandingOrder.objects.select_related('vendor').filter(user=request.user, active=True)
+        return Response([_standing_order_json(so) for so in items])
+    if not check_rate_limit(f"standing_{request.user.id}", limit=10, window_seconds=60):
+        return Response({'message': 'Too many requests. Please wait.'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+    order = Order.objects.select_related('vendor').filter(id=str(request.data.get('orderId') or '')).first()
+    if not order or not _is_order_owner(request.user, order):
+        return Response({'message': 'Order not found'}, status=status.HTTP_404_NOT_FOUND)
+    if order.cancelled_at or order.payment_status in ('pending', 'cancelled') or not order.vendor_id:
+        return Response({'message': 'Only a paid order can be repeated weekly.'}, status=status.HTTP_400_BAD_REQUEST)
+    if StandingOrder.objects.filter(user=request.user, active=True).count() >= MAX_STANDING_ORDERS:
+        return Response({'message': f'You can keep up to {MAX_STANDING_ORDERS} weekly orders.'}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        weekday = datetime.strptime(str(order.pickup_day)[:10], '%Y-%m-%d').weekday()
+    except ValueError:
+        weekday = dj_timezone.localdate().weekday()
+    lines = [{'mealId': str(line.get('mealId')), 'qty': max(1, min(50, int(line.get('qty') or 1))), 'note': str(line.get('note') or '')[:80]}
+             for line in (order.lines or []) if line.get('mealId')]
+    existing = StandingOrder.objects.filter(user=request.user, vendor_id=order.vendor_id, weekday=weekday, active=True).first()
+    if existing:
+        existing.lines, existing.pickup_slot = lines, order.pickup_slot
+        existing.save(update_fields=['lines', 'pickup_slot'])
+        so = existing
+    else:
+        so = StandingOrder.objects.create(user=request.user, vendor_id=order.vendor_id, lines=lines, weekday=weekday, pickup_slot=order.pickup_slot)
+    return Response(_standing_order_json(so), status=status.HTTP_201_CREATED)
+
+
+@api_view(['DELETE'])
+@authentication_classes([JWTAuthentication])
+@permission_classes([IsStudentUser])
+def standing_order_detail_view(request, pk):
+    """Stop a weekly order."""
+    deleted, _ = StandingOrder.objects.filter(id=pk, user=request.user).delete()
+    if not deleted:
+        return Response({'message': 'Not found'}, status=status.HTTP_404_NOT_FOUND)
+    return Response({'ok': True})
 
 
 @api_view(['GET', 'POST', 'DELETE'])

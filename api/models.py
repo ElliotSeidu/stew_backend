@@ -293,6 +293,22 @@ class MealWaitlist(models.Model):
         constraints = [models.UniqueConstraint(fields=['meal', 'user'], name='meal_waitlist_unique')]
 
 
+class StandingOrder(models.Model):
+    """'Same order every week'. Never charged automatically: the student gets a reminder and
+    re-confirms and pays through normal checkout each week."""
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='standing_orders')
+    vendor = models.ForeignKey(Vendor, on_delete=models.CASCADE, related_name='standing_orders')
+    lines = models.JSONField(default=list)  # [{mealId, qty, note}]
+    weekday = models.IntegerField()  # 0 = Monday ... 6 = Sunday (pickup day)
+    pickup_slot = models.CharField(max_length=32, default='afternoon')
+    active = models.BooleanField(default=True)
+    last_reminded_on = models.DateField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+
 class DishAlert(models.Model):
     """A student asked to be told once when food is published (used while the menu is empty)."""
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='dish_alert')
