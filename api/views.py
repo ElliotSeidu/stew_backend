@@ -5,7 +5,7 @@ import logging
 import re
 import requests as http_requests
 import secrets
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP, InvalidOperation
 from urllib.parse import urlparse
 from django.conf import settings
@@ -44,7 +44,7 @@ from api.security import (
 )
 from api.validators import clean_knust_email, validate_student_ref_id, validate_ghana_phone
 from api.push import push_enabled, send_push
-from api.models import DishAlert
+from api.models import DishAlert, MealWaitlist, StandingOrder
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +124,47 @@ def _terminal_order_response(order):
     return None
 
 
+ALLERGENS = ('fish', 'shellfish', 'groundnuts', 'tree_nuts', 'eggs', 'milk', 'gluten', 'soy')
+DIETS = ('vegetarian', 'vegan', 'spicy')
+
+
+def _clean_tags(raw, allowed, field):
+    """Keep only known tags; reject anything that is not a list."""
+    if raw in (None, ''):
+        return []
+    if not isinstance(raw, list):
+        raise ValidationError({field: 'Send a list.'})
+    return sorted({str(t).strip().lower() for t in raw if str(t).strip().lower() in allowed})
+
+
+def order_cutoff_at(vendor, pickup_day):
+    """When orders for `pickup_day` (YYYY-MM-DD) close for this kitchen, or None if it has no cut-off."""
+    if vendor is None or vendor.cutoff_days is None:
+        return None
+    try:
+        day = datetime.strptime(str(pickup_day)[:10], '%Y-%m-%d').date()
+        hh, mm = (int(x) for x in str(vendor.cutoff_time or '18:00').split(':', 1))
+    except (TypeError, ValueError):
+        return None
+    close_day = day - timedelta(days=int(vendor.cutoff_days))
+    return dj_timezone.make_aware(datetime(close_day.year, close_day.month, close_day.day, hh, mm))
+
+
+def _notify_meal_waitlist(meal_ids) -> None:
+    """Tell students waiting on these dishes that portions are back (once), if any are now available."""
+    if not push_enabled():
+        return
+    for meal in Meal.objects.select_related('vendor').filter(id__in=list(meal_ids), left__gt=0, on=True, vendor__active=True):
+        with transaction.atomic():
+            waiting = MealWaitlist.objects.select_for_update().filter(meal=meal)
+            user_ids = list(waiting.values_list('user_id', flat=True))
+            if not user_ids:
+                continue
+            waiting.delete()
+            send_push(user_ids, f'{meal.name} is back', f"{meal.vendor.name} has {meal.left} portion{'s' if meal.left != 1 else ''} again. Order before it sells out.",
+                      url=f'/app/vendors/{meal.vendor_id}', tag=f'waitlist-{meal.id}')
+
+
 def _restore_order_stock(order) -> None:
     """Idempotently restores meal stock quantities for every item line on a cancelled order."""
     with transaction.atomic():
@@ -148,6 +189,8 @@ def _restore_order_stock(order) -> None:
         prep_at['_stockRestored'] = True
         locked_order.prep_at = prep_at
         locked_order.save(update_fields=['prep_at'])
+    if qty_by_meal:
+        transaction.on_commit(lambda: _notify_meal_waitlist(qty_by_meal.keys()))
         order.prep_at = prep_at
 
 
@@ -415,6 +458,12 @@ def register_view(request):
                 verification_code_hash=code_hash,
                 verification_code_expires=expires_at,
             )
+            ref = str(request.data.get('referralCode') or '').strip().upper()[:16]
+            if ref:
+                referrer = User.objects.filter(referral_code=ref).exclude(id=user.id).first()
+                if referrer:
+                    user.referred_by = referrer
+                    user.save(update_fields=['referred_by'])
 
             # If creating a vendor, setup initial vendor record (inactive until email is verified)
             if wants_vendor and kitchen_name:
@@ -828,6 +877,31 @@ def me_view(request):
             vendor.bio = user.bio
             vendor.prep = user.prep
             vendor.logo = user.logo
+            if 'kitchenPhotos' in data:
+                raw = data.get('kitchenPhotos') or []
+                if not isinstance(raw, list) or len(raw) > 4:
+                    return Response({'errors': {'kitchenPhotos': 'Add up to 4 photos.'}}, status=status.HTTP_400_BAD_REQUEST)
+                try:
+                    vendor.photos = [p for p in (_sanitize_media_url(x, max_len=600000) for x in raw) if p]
+                except ValidationError:
+                    return Response({'errors': {'kitchenPhotos': 'Photos must be JPG, PNG, WebP or GIF images.'}}, status=status.HTTP_400_BAD_REQUEST)
+            if 'cutoffDays' in data:
+                raw = data.get('cutoffDays')
+                if raw in (None, '', 'none'):
+                    vendor.cutoff_days = None
+                else:
+                    try:
+                        days = int(raw)
+                    except (TypeError, ValueError):
+                        days = -1
+                    if not 0 <= days <= 6:
+                        return Response({'errors': {'cutoffDays': 'Choose 0 to 6 days before pickup.'}}, status=status.HTTP_400_BAD_REQUEST)
+                    vendor.cutoff_days = days
+            if 'cutoffTime' in data:
+                t = str(data.get('cutoffTime') or '').strip()
+                if not re.fullmatch(r'([01]\d|2[0-3]):[0-5]\d', t):
+                    return Response({'errors': {'cutoffTime': 'Use a time like 18:00.'}}, status=status.HTTP_400_BAD_REQUEST)
+                vendor.cutoff_time = t
             if vendor.active and ('open' in data or 'kitchenOpen' in data):
                 raw_open = data.get('open', data.get('kitchenOpen'))
                 vendor.open = raw_open is True or str(raw_open).lower() in ('true', '1')
@@ -901,7 +975,7 @@ def vendor_detail_view(request, pk):
             allow_inactive = False
         if not allow_inactive:
             return Response({'message': 'Kitchen not found'}, status=status.HTTP_404_NOT_FOUND)
-    return Response(VendorSerializer(vendor).data)
+    return Response({**VendorSerializer(vendor).data, 'photos': list(vendor.photos or [])})
 
 
 @api_view(['GET', 'POST'])
@@ -955,6 +1029,8 @@ def meals_list_view(request):
         price = _safe_price(data.get('price'))
         left = _safe_int(data.get('stock') if data.get('stock') not in (None, '') else data.get('left'), 0, 9999, 'stock', default=10)
         image = _sanitize_media_url(data.get('image'), max_len=600000)
+        allergens = _clean_tags(data.get('allergens'), ALLERGENS, 'allergens')
+        diet = _clean_tags(data.get('diet'), DIETS, 'diet')
     except ValidationError as e:
         return Response({'errors': e.detail, 'message': 'Please check the dish details.'}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -968,6 +1044,8 @@ def meals_list_view(request):
         cat=escape(str(data.get('cat', 'Soups')))[:64],
         left=left,
         image=image,
+        allergens=allergens,
+        diet=diet,
         on=True
     )
     record_audit(user.email, 'meal_created', 'meal', meal.id, {'name': meal.name})
@@ -1022,6 +1100,7 @@ def meal_detail_view(request, pk):
             meal.name = name
         if 'price' in data:
             meal.price = _safe_price(data['price'])
+        was_sold_out = meal.left == 0
         if 'stock' in data or 'left' in data:
             meal.left = _safe_int(data.get('stock', data.get('left')), 0, 9999, 'stock')
         if 'desc' in data:
@@ -1032,12 +1111,206 @@ def meal_detail_view(request, pk):
             meal.on = data['on'] is True or str(data['on']).lower() in ('true', '1')
         if 'image' in data:
             meal.image = _sanitize_media_url(data['image'], max_len=600000)
+        if 'allergens' in data:
+            meal.allergens = _clean_tags(data['allergens'], ALLERGENS, 'allergens')
+        if 'diet' in data:
+            meal.diet = _clean_tags(data['diet'], DIETS, 'diet')
     except ValidationError as e:
         return Response({'errors': e.detail, 'message': 'Please check the dish details.'}, status=status.HTTP_400_BAD_REQUEST)
 
     meal.save()
     record_audit(request.user.email, 'meal_updated', 'meal', pk)
+    if was_sold_out and meal.left > 0:
+        _notify_meal_waitlist([meal.id])
     return Response(MealSerializer(meal).data)
+
+
+WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+MAX_STANDING_ORDERS = 5
+
+
+def _standing_order_json(so):
+    meals = {m.id: m for m in Meal.objects.filter(id__in=[str(line.get('mealId')) for line in so.lines or []])}
+    lines = []
+    for line in so.lines or []:
+        meal = meals.get(str(line.get('mealId')))
+        lines.append({
+            'mealId': str(line.get('mealId')), 'qty': int(line.get('qty') or 1), 'note': str(line.get('note') or '')[:80],
+            'name': meal.name if meal else 'No longer on the menu',
+            'price': float(meal.price) if meal else None,
+            'available': bool(meal and meal.on and meal.left > 0 and meal.vendor_id == so.vendor_id),
+        })
+    return {
+        'id': so.id, 'vendorId': so.vendor_id, 'vendorName': so.vendor.name, 'vendorOpen': so.vendor.open and so.vendor.active,
+        'weekday': so.weekday, 'weekdayName': WEEKDAYS[so.weekday], 'pickupSlot': so.pickup_slot,
+        'active': so.active, 'lines': lines, 'createdAt': int(so.created_at.timestamp() * 1000),
+    }
+
+
+_REF_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'  # no 0/O/1/I
+
+
+def _ensure_referral_code(user):
+    if user.referral_code:
+        return user.referral_code
+    for _ in range(10):
+        code = 'STEW' + ''.join(secrets.choice(_REF_ALPHABET) for _ in range(5))
+        if not User.objects.filter(referral_code=code).exists():
+            User.objects.filter(id=user.id, referral_code__isnull=True).update(referral_code=code)
+            user.refresh_from_db(fields=['referral_code'])
+            return user.referral_code
+    raise RuntimeError('Could not allocate a referral code')
+
+
+@api_view(['GET'])
+@authentication_classes([JWTAuthentication])
+@permission_classes([IsStudentUser])
+def my_referrals_view(request):
+    """My invite code and how many students joined with it (counts only, no names)."""
+    code = _ensure_referral_code(request.user)
+    joined = User.objects.filter(referred_by=request.user)
+    return Response({'code': code, 'joined': joined.count(), 'verified': joined.filter(verified=True).count()})
+
+
+PAID_EVER = ('paid', 'released', 'refund_pending', 'refunded')
+
+
+@api_view(['GET'])
+@authentication_classes([JWTAuthentication])
+@permission_classes([IsAdminUser])
+def admin_metrics_view(request):
+    """Growth and health numbers for the admin overview. Aggregates only, no personal data."""
+    now = dj_timezone.now()
+    since_30 = now - timedelta(days=30)
+    paid = Order.objects.filter(payment_status__in=PAID_EVER)
+
+    weeks = []
+    start_of_week = dj_timezone.localdate() - timedelta(days=dj_timezone.localdate().weekday())
+    for i in range(7, -1, -1):
+        wk_start = start_of_week - timedelta(weeks=i)
+        lo = dj_timezone.make_aware(datetime(wk_start.year, wk_start.month, wk_start.day))
+        hi = lo + timedelta(days=7)
+        wk = paid.filter(created_at__gte=lo, created_at__lt=hi)
+        kept = wk.filter(cancelled_at__isnull=True)
+        weeks.append({
+            'weekStart': wk_start.isoformat(),
+            'orders': wk.count(),
+            'revenue': float(kept.aggregate(s=Sum('total'))['s'] or 0),
+            'fees': float(sum(((o.total or 0) - (o.subtotal or 0)) for o in kept.only('total', 'subtotal'))),
+        })
+
+    recent = paid.filter(created_at__gte=since_30)
+    recent_count = recent.count()
+    cancelled = recent.filter(cancelled_at__isnull=False).count()
+    per_customer = list(paid.exclude(customer__isnull=True).values('customer').annotate(n=Count('id')).values_list('n', flat=True))
+    buyers = len(per_customer)
+    repeat = sum(1 for n in per_customer if n >= 2)
+
+    halls = {}
+    for row in recent.values('area').annotate(n=Count('id')):
+        halls[row['area'] or 'Unknown'] = {'orders': row['n'], 'kitchens': 0}
+    for row in Vendor.objects.filter(active=True).values('hall').annotate(n=Count('id')):
+        halls.setdefault(row['hall'] or 'Unknown', {'orders': 0, 'kitchens': 0})['kitchens'] = row['n']
+
+    dishes = {}
+    for lines in recent.filter(cancelled_at__isnull=True).values_list('lines', flat=True):
+        for line in lines or []:
+            name = str(line.get('name') or '')[:80]
+            if name:
+                try:
+                    dishes[name] = dishes.get(name, 0) + int(line.get('qty') or 0)
+                except (TypeError, ValueError):
+                    continue
+
+    return Response({
+        'weeks': weeks,
+        'last30': {
+            'orders': recent_count,
+            'cancelled': cancelled,
+            'cancellationRate': round(cancelled / recent_count, 3) if recent_count else 0,
+        },
+        'customers': {'buyers': buyers, 'repeat': repeat, 'repeatRate': round(repeat / buyers, 3) if buyers else 0},
+        'halls': sorted(({'hall': h, **v} for h, v in halls.items()), key=lambda r: (-r['orders'], r['hall'])),
+        'topDishes': [{'name': n, 'portions': q} for n, q in sorted(dishes.items(), key=lambda kv: -kv[1])[:10]],
+        'kitchens': {'active': Vendor.objects.filter(active=True).count(), 'open': Vendor.objects.filter(active=True, open=True).count(),
+                     'pending': Vendor.objects.filter(active=False).count()},
+        'students': User.objects.filter(verified=True, is_admin=False).count(),
+    })
+
+
+@api_view(['GET'])
+@authentication_classes([JWTAuthentication])
+@permission_classes([IsAdminUser])
+def admin_referrals_view(request):
+    """Leaderboard of who brought in the most verified students."""
+    rows = (User.objects.filter(referrals__isnull=False)
+            .annotate(ref_joined=Count('referrals', distinct=True),
+                      ref_verified=Count('referrals', filter=models.Q(referrals__verified=True), distinct=True))
+            .order_by('-ref_verified', '-ref_joined')[:50])
+    return Response([{'name': u.full_name, 'code': u.referral_code, 'hall': u.hall, 'joined': u.ref_joined, 'verified': u.ref_verified} for u in rows])
+
+
+@api_view(['GET', 'POST'])
+@authentication_classes([JWTAuthentication])
+@permission_classes([IsStudentUser])
+def standing_orders_view(request):
+    """GET: my weekly orders. POST {orderId}: repeat one of my past orders every week (reminder only, never auto-charged)."""
+    if request.method == 'GET':
+        items = StandingOrder.objects.select_related('vendor').filter(user=request.user, active=True)
+        return Response([_standing_order_json(so) for so in items])
+    if not check_rate_limit(f"standing_{request.user.id}", limit=10, window_seconds=60):
+        return Response({'message': 'Too many requests. Please wait.'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+    order = Order.objects.select_related('vendor').filter(id=str(request.data.get('orderId') or '')).first()
+    if not order or not _is_order_owner(request.user, order):
+        return Response({'message': 'Order not found'}, status=status.HTTP_404_NOT_FOUND)
+    if order.cancelled_at or order.payment_status in ('pending', 'cancelled') or not order.vendor_id:
+        return Response({'message': 'Only a paid order can be repeated weekly.'}, status=status.HTTP_400_BAD_REQUEST)
+    if StandingOrder.objects.filter(user=request.user, active=True).count() >= MAX_STANDING_ORDERS:
+        return Response({'message': f'You can keep up to {MAX_STANDING_ORDERS} weekly orders.'}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        weekday = datetime.strptime(str(order.pickup_day)[:10], '%Y-%m-%d').weekday()
+    except ValueError:
+        weekday = dj_timezone.localdate().weekday()
+    lines = [{'mealId': str(line.get('mealId')), 'qty': max(1, min(50, int(line.get('qty') or 1))), 'note': str(line.get('note') or '')[:80]}
+             for line in (order.lines or []) if line.get('mealId')]
+    existing = StandingOrder.objects.filter(user=request.user, vendor_id=order.vendor_id, weekday=weekday, active=True).first()
+    if existing:
+        existing.lines, existing.pickup_slot = lines, order.pickup_slot
+        existing.save(update_fields=['lines', 'pickup_slot'])
+        so = existing
+    else:
+        so = StandingOrder.objects.create(user=request.user, vendor_id=order.vendor_id, lines=lines, weekday=weekday, pickup_slot=order.pickup_slot)
+    return Response(_standing_order_json(so), status=status.HTTP_201_CREATED)
+
+
+@api_view(['DELETE'])
+@authentication_classes([JWTAuthentication])
+@permission_classes([IsStudentUser])
+def standing_order_detail_view(request, pk):
+    """Stop a weekly order."""
+    deleted, _ = StandingOrder.objects.filter(id=pk, user=request.user).delete()
+    if not deleted:
+        return Response({'message': 'Not found'}, status=status.HTTP_404_NOT_FOUND)
+    return Response({'ok': True})
+
+
+@api_view(['GET', 'POST', 'DELETE'])
+@authentication_classes([JWTAuthentication])
+@permission_classes([IsStudentUser])
+def meal_waitlist_view(request, pk):
+    """Join or leave the waitlist for a sold-out dish."""
+    meal = Meal.objects.filter(id=pk, on=True, vendor__active=True).first()
+    if not meal:
+        return Response({'message': 'Meal not found'}, status=status.HTTP_404_NOT_FOUND)
+    if request.method == 'POST':
+        if not check_rate_limit(f"waitlist_{request.user.id}", limit=20, window_seconds=60):
+            return Response({'message': 'Too many requests. Please wait.'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+        if meal.left > 0:
+            return Response({'message': 'This dish is still available. Order it now.'}, status=status.HTTP_400_BAD_REQUEST)
+        MealWaitlist.objects.get_or_create(meal=meal, user=request.user)
+    elif request.method == 'DELETE':
+        MealWaitlist.objects.filter(meal=meal, user=request.user).delete()
+    return Response({'waiting': MealWaitlist.objects.filter(meal=meal, user=request.user).exists()})
 
 
 _FORBIDDEN_ID_KEYS = {
@@ -1260,6 +1533,13 @@ def orders_view(request):
         return Response({'message': f'{vendor.name} is not taking orders right now.'}, status=status.HTTP_400_BAD_REQUEST)
     if vendor.user_id and str(vendor.user_id) == str(user.id):
         return Response({'message': 'You cannot order from your own kitchen.'}, status=status.HTTP_400_BAD_REQUEST)
+    closes_at = order_cutoff_at(vendor, data.get('pickupDay'))
+    if closes_at and dj_timezone.now() >= closes_at:
+        return Response(
+            {'code': 'past_cutoff',
+             'message': f"{vendor.name} has closed orders for that day. Pick a later pickup day."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
 
     # Exact Decimal subtotal directly accumulated from DB Decimal prices (no float round-trip)
     subtotal = subtotal_acc.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
@@ -2548,7 +2828,7 @@ def vendor_reviews_view(request, vendorId):
     qs = Review.objects.filter(vendor__id=vendorId)
     if not allow_hidden:
         qs = qs.exclude(moderation_status='hidden')
-    return _paginated_response(request, qs, ReviewSerializer)
+    return _paginated_response(request, qs, ReviewSerializer, context={'show_unmoderated_photos': allow_hidden})
 
 
 @api_view(['POST'])
@@ -2567,6 +2847,10 @@ def create_review_view(request):
     raw_tags = request.data.get('tags', [])
     tags = [escape(str(t).strip())[:40] for t in raw_tags[:8] if str(t).strip()] if isinstance(raw_tags, list) else []
     text = escape(str(request.data.get('text', '') or '').strip())[:1000]
+    try:
+        photo = _sanitize_media_url(request.data.get('photo'), max_len=600000)
+    except ValidationError as e:
+        return Response({'errors': {'photo': str(e.detail[0] if isinstance(e.detail, list) else e.detail)}}, status=status.HTTP_400_BAD_REQUEST)
 
     with transaction.atomic():
         try:
@@ -2596,6 +2880,7 @@ def create_review_view(request):
             rating=rating,
             tags=tags,
             text=text,
+            photo=photo,
             moderation_status='pending'
         )
         _recompute_vendor_rating(order.vendor)
@@ -2608,7 +2893,8 @@ def create_review_view(request):
 @permission_classes([IsAdminUser])
 def moderation_queue_view(request):
     """Admin endpoint for pending reviews."""
-    return _paginated_response(request, Review.objects.filter(moderation_status='pending'), ReviewSerializer)
+    return _paginated_response(request, Review.objects.filter(moderation_status='pending'), ReviewSerializer,
+                               context={'show_unmoderated_photos': True})
 
 
 @api_view(['POST'])

@@ -45,6 +45,9 @@ class User(AbstractBaseUser, PermissionsMixin):
     payout = models.CharField(max_length=32, blank=True, default='')
     logo = models.TextField(blank=True, default='')
     
+    # Referrals are tracked only (no rewards): who brought whom to STEW.
+    referral_code = models.CharField(max_length=16, unique=True, null=True, blank=True)
+    referred_by = models.ForeignKey('self', on_delete=models.SET_NULL, null=True, blank=True, related_name='referrals')
     is_vendor = models.BooleanField(default=False)
     is_admin = models.BooleanField(default=False)
     is_staff = models.BooleanField(default=False)
@@ -93,6 +96,11 @@ class Vendor(models.Model):
     bio = models.TextField(blank=True, default='')
     logo = models.TextField(blank=True, default='')
     active = models.BooleanField(default=True)
+    # Order cut-off: orders for a pickup day close `cutoff_days` days before it at `cutoff_time` (Africa/Accra).
+    # None = no extra cut-off.
+    cutoff_days = models.IntegerField(null=True, blank=True)
+    cutoff_time = models.CharField(max_length=5, default='18:00')
+    photos = models.JSONField(default=list, blank=True)  # up to 4 kitchen photos (raster data URIs or https)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -111,6 +119,10 @@ class Meal(models.Model):
     cat = models.CharField(max_length=64, default='Soups')
     left = models.IntegerField(default=10)
     kinds = models.JSONField(default=list, blank=True)
+    # Declared by the kitchen. Allergens: fish, shellfish, groundnuts, tree_nuts, eggs, milk, gluten, soy.
+    # Diet: vegetarian, vegan, spicy.
+    allergens = models.JSONField(default=list, blank=True)
+    diet = models.JSONField(default=list, blank=True)
     image = models.TextField(blank=True, default='')
     portion = models.CharField(max_length=100, default='Single portion')
     on = models.BooleanField(default=True)
@@ -212,6 +224,7 @@ class Review(models.Model):
     rating = models.IntegerField(default=5)
     tags = models.JSONField(default=list, blank=True)
     text = models.TextField(blank=True, default='')
+    photo = models.TextField(blank=True, default='')  # optional food photo, shown only after moderation
     moderation_status = models.CharField(max_length=32, default='pending')  # pending, visible, hidden
     moderation_reason = models.TextField(blank=True, default='')
     moderated_at = models.DateTimeField(null=True, blank=True)
@@ -277,6 +290,32 @@ class PushSubscription(models.Model):
     endpoint = models.TextField(unique=True)
     keys = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+
+class MealWaitlist(models.Model):
+    """A student waiting for a sold-out dish; told once when portions come back."""
+    meal = models.ForeignKey(Meal, on_delete=models.CASCADE, related_name='waitlist')
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='meal_waitlists')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['meal', 'user'], name='meal_waitlist_unique')]
+
+
+class StandingOrder(models.Model):
+    """'Same order every week'. Never charged automatically: the student gets a reminder and
+    re-confirms and pays through normal checkout each week."""
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='standing_orders')
+    vendor = models.ForeignKey(Vendor, on_delete=models.CASCADE, related_name='standing_orders')
+    lines = models.JSONField(default=list)  # [{mealId, qty, note}]
+    weekday = models.IntegerField()  # 0 = Monday ... 6 = Sunday (pickup day)
+    pickup_slot = models.CharField(max_length=32, default='afternoon')
+    active = models.BooleanField(default=True)
+    last_reminded_on = models.DateField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
 
 
 class DishAlert(models.Model):

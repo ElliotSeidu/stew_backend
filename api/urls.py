@@ -25,9 +25,15 @@ urlpatterns = [
     path('vendors/<str:vendorId>/reviews/', views.vendor_reviews_view, name='vendor_reviews'),
     path('meals/', views.meals_list_view, name='meals_list'),
     path('meals/<str:pk>/', views.meal_detail_view, name='meal_detail'),
+    path('meals/<str:pk>/waitlist/', views.meal_waitlist_view, name='meal_waitlist'),
 
     # Orders & Escrow
     path('orders/', views.orders_view, name='orders'),
+    path('standing-orders/', views.standing_orders_view, name='standing_orders'),
+    path('referrals/me/', views.my_referrals_view, name='my_referrals'),
+    path('admin/referrals/', views.admin_referrals_view, name='admin_referrals'),
+    path('admin/metrics/', views.admin_metrics_view, name='admin_metrics'),
+    path('standing-orders/<str:pk>/', views.standing_order_detail_view, name='standing_order_detail'),
     path('orders/policy/', views.order_policy_view, name='order_policy'),
     path('orders/<str:pk>/', views.order_detail_view, name='order_detail'),
     path('orders/<str:pk>/cancel/', views.cancel_order_view, name='cancel_order'),

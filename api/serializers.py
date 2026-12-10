@@ -17,6 +17,9 @@ class UserSerializer(serializers.ModelSerializer):
     vendorId = serializers.SerializerMethodField()
     kitchenOpen = serializers.SerializerMethodField()
     vendorActive = serializers.SerializerMethodField()
+    cutoffDays = serializers.SerializerMethodField()
+    cutoffTime = serializers.SerializerMethodField()
+    kitchenPhotos = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -24,7 +27,8 @@ class UserSerializer(serializers.ModelSerializer):
             'id', 'fullName', 'email', 'role', 'accountType',
             'isVendor', 'isAdmin', 'kitchenName', 'sells',
             'area', 'hall', 'phone', 'referenceId', 'bio',
-            'prep', 'payout', 'logo', 'verified', 'vendorId', 'kitchenOpen', 'vendorActive'
+            'prep', 'payout', 'logo', 'verified', 'vendorId', 'kitchenOpen', 'vendorActive',
+            'cutoffDays', 'cutoffTime', 'kitchenPhotos'
         ]
         read_only_fields = fields
 
@@ -45,6 +49,18 @@ class UserSerializer(serializers.ModelSerializer):
     def get_vendorActive(self, obj):
         vendor = self._get_vendor(obj)
         return vendor.active if vendor else None
+
+    def get_cutoffDays(self, obj):
+        vendor = self._get_vendor(obj)
+        return vendor.cutoff_days if vendor else None
+
+    def get_cutoffTime(self, obj):
+        vendor = self._get_vendor(obj)
+        return vendor.cutoff_time if vendor else '18:00'
+
+    def get_kitchenPhotos(self, obj):
+        vendor = self._get_vendor(obj)
+        return list(vendor.photos or []) if vendor else []
 
 
 class RegisterSerializer(serializers.Serializer):
@@ -76,11 +92,13 @@ class RegisterSerializer(serializers.Serializer):
 
 
 class VendorSerializer(serializers.ModelSerializer):
+    cutoffDays = serializers.IntegerField(source='cutoff_days', read_only=True, allow_null=True)
+    cutoffTime = serializers.CharField(source='cutoff_time', read_only=True)
     rating = serializers.SerializerMethodField()
 
     class Meta:
         model = Vendor
-        fields = ['id', 'name', 'hall', 'rating', 'reviews', 'open', 'prep', 'bio', 'logo', 'active']
+        fields = ['id', 'name', 'hall', 'rating', 'reviews', 'open', 'prep', 'bio', 'logo', 'active', 'cutoffDays', 'cutoffTime']
         read_only_fields = fields
 
     def get_rating(self, obj):
@@ -102,7 +120,7 @@ class MealSerializer(serializers.ModelSerializer):
         model = Meal
         fields = [
             'id', 'vendorId', 'vendorName', 'hall', 'name', 'desc',
-            'price', 'cat', 'left', 'kinds', 'image', 'portion',
+            'price', 'cat', 'left', 'kinds', 'allergens', 'diet', 'image', 'portion',
             'rating', 'reviews', 'open', 'batch', 'on'
         ]
         read_only_fields = fields
@@ -286,17 +304,24 @@ class ReviewSerializer(serializers.ModelSerializer):
     moderationStatus = serializers.CharField(source='moderation_status')
     moderationReason = serializers.CharField(source='moderation_reason')
     createdAt = serializers.SerializerMethodField()
+    photo = serializers.SerializerMethodField()
 
     class Meta:
         model = Review
         fields = [
             'id', 'orderId', 'vendorId', 'vendorName', 'rating',
-            'tags', 'text', 'moderationStatus', 'moderationReason', 'createdAt'
+            'tags', 'text', 'photo', 'moderationStatus', 'moderationReason', 'createdAt'
         ]
         read_only_fields = fields
 
     def get_createdAt(self, obj):
         return int(obj.created_at.timestamp() * 1000)
+
+    def get_photo(self, obj):
+        # Photos are user uploads: public only after an admin marks the review visible.
+        if obj.moderation_status == 'visible' or self.context.get('show_unmoderated_photos'):
+            return obj.photo or ''
+        return ''
 
 
 class ComplianceSerializer(serializers.ModelSerializer):
