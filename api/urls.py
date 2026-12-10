@@ -25,6 +25,7 @@ urlpatterns = [
     path('vendors/<str:vendorId>/reviews/', views.vendor_reviews_view, name='vendor_reviews'),
     path('meals/', views.meals_list_view, name='meals_list'),
     path('meals/<str:pk>/', views.meal_detail_view, name='meal_detail'),
+    path('meals/<str:pk>/waitlist/', views.meal_waitlist_view, name='meal_waitlist'),
 
     # Orders & Escrow
     path('orders/', views.orders_view, name='orders'),

@@ -93,6 +93,10 @@ class Vendor(models.Model):
     bio = models.TextField(blank=True, default='')
     logo = models.TextField(blank=True, default='')
     active = models.BooleanField(default=True)
+    # Order cut-off: orders for a pickup day close `cutoff_days` days before it at `cutoff_time` (Africa/Accra).
+    # None = no extra cut-off.
+    cutoff_days = models.IntegerField(null=True, blank=True)
+    cutoff_time = models.CharField(max_length=5, default='18:00')
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -277,6 +281,16 @@ class PushSubscription(models.Model):
     endpoint = models.TextField(unique=True)
     keys = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+
+class MealWaitlist(models.Model):
+    """A student waiting for a sold-out dish; told once when portions come back."""
+    meal = models.ForeignKey(Meal, on_delete=models.CASCADE, related_name='waitlist')
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='meal_waitlists')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['meal', 'user'], name='meal_waitlist_unique')]
 
 
 class DishAlert(models.Model):

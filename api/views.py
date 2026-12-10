@@ -5,7 +5,7 @@ import logging
 import re
 import requests as http_requests
 import secrets
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP, InvalidOperation
 from urllib.parse import urlparse
 from django.conf import settings
@@ -44,7 +44,7 @@ from api.security import (
 )
 from api.validators import clean_knust_email, validate_student_ref_id, validate_ghana_phone
 from api.push import push_enabled, send_push
-from api.models import DishAlert
+from api.models import DishAlert, MealWaitlist
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +124,34 @@ def _terminal_order_response(order):
     return None
 
 
+def order_cutoff_at(vendor, pickup_day):
+    """When orders for `pickup_day` (YYYY-MM-DD) close for this kitchen, or None if it has no cut-off."""
+    if vendor is None or vendor.cutoff_days is None:
+        return None
+    try:
+        day = datetime.strptime(str(pickup_day)[:10], '%Y-%m-%d').date()
+        hh, mm = (int(x) for x in str(vendor.cutoff_time or '18:00').split(':', 1))
+    except (TypeError, ValueError):
+        return None
+    close_day = day - timedelta(days=int(vendor.cutoff_days))
+    return dj_timezone.make_aware(datetime(close_day.year, close_day.month, close_day.day, hh, mm))
+
+
+def _notify_meal_waitlist(meal_ids) -> None:
+    """Tell students waiting on these dishes that portions are back (once), if any are now available."""
+    if not push_enabled():
+        return
+    for meal in Meal.objects.select_related('vendor').filter(id__in=list(meal_ids), left__gt=0, on=True, vendor__active=True):
+        with transaction.atomic():
+            waiting = MealWaitlist.objects.select_for_update().filter(meal=meal)
+            user_ids = list(waiting.values_list('user_id', flat=True))
+            if not user_ids:
+                continue
+            waiting.delete()
+            send_push(user_ids, f'{meal.name} is back', f"{meal.vendor.name} has {meal.left} portion{'s' if meal.left != 1 else ''} again. Order before it sells out.",
+                      url=f'/app/vendors/{meal.vendor_id}', tag=f'waitlist-{meal.id}')
+
+
 def _restore_order_stock(order) -> None:
     """Idempotently restores meal stock quantities for every item line on a cancelled order."""
     with transaction.atomic():
@@ -148,6 +176,8 @@ def _restore_order_stock(order) -> None:
         prep_at['_stockRestored'] = True
         locked_order.prep_at = prep_at
         locked_order.save(update_fields=['prep_at'])
+    if qty_by_meal:
+        transaction.on_commit(lambda: _notify_meal_waitlist(qty_by_meal.keys()))
         order.prep_at = prep_at
 
 
@@ -828,6 +858,23 @@ def me_view(request):
             vendor.bio = user.bio
             vendor.prep = user.prep
             vendor.logo = user.logo
+            if 'cutoffDays' in data:
+                raw = data.get('cutoffDays')
+                if raw in (None, '', 'none'):
+                    vendor.cutoff_days = None
+                else:
+                    try:
+                        days = int(raw)
+                    except (TypeError, ValueError):
+                        days = -1
+                    if not 0 <= days <= 6:
+                        return Response({'errors': {'cutoffDays': 'Choose 0 to 6 days before pickup.'}}, status=status.HTTP_400_BAD_REQUEST)
+                    vendor.cutoff_days = days
+            if 'cutoffTime' in data:
+                t = str(data.get('cutoffTime') or '').strip()
+                if not re.fullmatch(r'([01]\d|2[0-3]):[0-5]\d', t):
+                    return Response({'errors': {'cutoffTime': 'Use a time like 18:00.'}}, status=status.HTTP_400_BAD_REQUEST)
+                vendor.cutoff_time = t
             if vendor.active and ('open' in data or 'kitchenOpen' in data):
                 raw_open = data.get('open', data.get('kitchenOpen'))
                 vendor.open = raw_open is True or str(raw_open).lower() in ('true', '1')
@@ -1022,6 +1069,7 @@ def meal_detail_view(request, pk):
             meal.name = name
         if 'price' in data:
             meal.price = _safe_price(data['price'])
+        was_sold_out = meal.left == 0
         if 'stock' in data or 'left' in data:
             meal.left = _safe_int(data.get('stock', data.get('left')), 0, 9999, 'stock')
         if 'desc' in data:
@@ -1037,7 +1085,28 @@ def meal_detail_view(request, pk):
 
     meal.save()
     record_audit(request.user.email, 'meal_updated', 'meal', pk)
+    if was_sold_out and meal.left > 0:
+        _notify_meal_waitlist([meal.id])
     return Response(MealSerializer(meal).data)
+
+
+@api_view(['GET', 'POST', 'DELETE'])
+@authentication_classes([JWTAuthentication])
+@permission_classes([IsStudentUser])
+def meal_waitlist_view(request, pk):
+    """Join or leave the waitlist for a sold-out dish."""
+    meal = Meal.objects.filter(id=pk, on=True, vendor__active=True).first()
+    if not meal:
+        return Response({'message': 'Meal not found'}, status=status.HTTP_404_NOT_FOUND)
+    if request.method == 'POST':
+        if not check_rate_limit(f"waitlist_{request.user.id}", limit=20, window_seconds=60):
+            return Response({'message': 'Too many requests. Please wait.'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+        if meal.left > 0:
+            return Response({'message': 'This dish is still available. Order it now.'}, status=status.HTTP_400_BAD_REQUEST)
+        MealWaitlist.objects.get_or_create(meal=meal, user=request.user)
+    elif request.method == 'DELETE':
+        MealWaitlist.objects.filter(meal=meal, user=request.user).delete()
+    return Response({'waiting': MealWaitlist.objects.filter(meal=meal, user=request.user).exists()})
 
 
 _FORBIDDEN_ID_KEYS = {
@@ -1260,6 +1329,13 @@ def orders_view(request):
         return Response({'message': f'{vendor.name} is not taking orders right now.'}, status=status.HTTP_400_BAD_REQUEST)
     if vendor.user_id and str(vendor.user_id) == str(user.id):
         return Response({'message': 'You cannot order from your own kitchen.'}, status=status.HTTP_400_BAD_REQUEST)
+    closes_at = order_cutoff_at(vendor, data.get('pickupDay'))
+    if closes_at and dj_timezone.now() >= closes_at:
+        return Response(
+            {'code': 'past_cutoff',
+             'message': f"{vendor.name} has closed orders for that day. Pick a later pickup day."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
 
     # Exact Decimal subtotal directly accumulated from DB Decimal prices (no float round-trip)
     subtotal = subtotal_acc.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
