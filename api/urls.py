@@ -79,6 +79,7 @@ urlpatterns = [
 
     # Notifications & Analytics
     path('notifications/config/', views.push_config_view, name='push_config'),
+    path('notifications/dish-alert/', views.dish_alert_view, name='dish_alert'),
     path('notifications/subscribe/', views.subscribe_push_view, name='subscribe_push'),
     path('notifications/unsubscribe/', views.unsubscribe_push_view, name='unsubscribe_push'),
     path('analytics/events/', views.analytics_event_view, name='analytics_events'),

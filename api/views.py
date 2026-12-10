@@ -44,6 +44,7 @@ from api.security import (
 )
 from api.validators import clean_knust_email, validate_student_ref_id, validate_ghana_phone
 from api.push import push_enabled, send_push
+from api.models import DishAlert
 
 logger = logging.getLogger(__name__)
 
@@ -970,7 +971,22 @@ def meals_list_view(request):
         on=True
     )
     record_audit(user.email, 'meal_created', 'meal', meal.id, {'name': meal.name})
+    _fire_dish_alerts(vendor, meal)
     return Response(MealSerializer(meal).data, status=status.HTTP_201_CREATED)
+
+
+def _fire_dish_alerts(vendor, meal) -> None:
+    """One-time 'food is up' push for students who asked while the menu was empty. Kept until push works."""
+    if not push_enabled() or not vendor.active:
+        return
+    with transaction.atomic():
+        alerts = DishAlert.objects.select_for_update().exclude(user_id=vendor.user_id)
+        user_ids = list(alerts.values_list('user_id', flat=True))
+        if not user_ids:
+            return
+        alerts.delete()
+        send_push(user_ids, 'Food is up on STEW', f"{vendor.name} just added {meal.name}. Order before it sells out.",
+                  url='/app/discover', tag='dish-alert')
 
 
 @api_view(['PATCH', 'DELETE'])
@@ -3011,6 +3027,20 @@ def unsubscribe_push_view(request):
     if endpoint:
         PushSubscription.objects.filter(endpoint=endpoint, user=request.user).delete()
     return Response({'ok': True})
+
+
+@api_view(['GET', 'POST', 'DELETE'])
+@authentication_classes([JWTAuthentication])
+@permission_classes([IsStudentUser])
+def dish_alert_view(request):
+    """GET: is this student waiting for a 'food is up' alert. POST: ask for one. DELETE: cancel it."""
+    if request.method == 'POST':
+        if not check_rate_limit(f"dish_alert_{request.user.id}", limit=10, window_seconds=60):
+            return Response({'message': 'Too many requests. Please wait.'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+        DishAlert.objects.get_or_create(user=request.user)
+    elif request.method == 'DELETE':
+        DishAlert.objects.filter(user=request.user).delete()
+    return Response({'waiting': DishAlert.objects.filter(user=request.user).exists()})
 
 
 @api_view(['GET'])
