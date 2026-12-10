@@ -97,6 +97,7 @@ class Vendor(models.Model):
     # None = no extra cut-off.
     cutoff_days = models.IntegerField(null=True, blank=True)
     cutoff_time = models.CharField(max_length=5, default='18:00')
+    photos = models.JSONField(default=list, blank=True)  # up to 4 kitchen photos (raster data URIs or https)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -220,6 +221,7 @@ class Review(models.Model):
     rating = models.IntegerField(default=5)
     tags = models.JSONField(default=list, blank=True)
     text = models.TextField(blank=True, default='')
+    photo = models.TextField(blank=True, default='')  # optional food photo, shown only after moderation
     moderation_status = models.CharField(max_length=32, default='pending')  # pending, visible, hidden
     moderation_reason = models.TextField(blank=True, default='')
     moderated_at = models.DateTimeField(null=True, blank=True)

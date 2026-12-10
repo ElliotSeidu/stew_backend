@@ -19,6 +19,7 @@ class UserSerializer(serializers.ModelSerializer):
     vendorActive = serializers.SerializerMethodField()
     cutoffDays = serializers.SerializerMethodField()
     cutoffTime = serializers.SerializerMethodField()
+    kitchenPhotos = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -27,7 +28,7 @@ class UserSerializer(serializers.ModelSerializer):
             'isVendor', 'isAdmin', 'kitchenName', 'sells',
             'area', 'hall', 'phone', 'referenceId', 'bio',
             'prep', 'payout', 'logo', 'verified', 'vendorId', 'kitchenOpen', 'vendorActive',
-            'cutoffDays', 'cutoffTime'
+            'cutoffDays', 'cutoffTime', 'kitchenPhotos'
         ]
         read_only_fields = fields
 
@@ -56,6 +57,10 @@ class UserSerializer(serializers.ModelSerializer):
     def get_cutoffTime(self, obj):
         vendor = self._get_vendor(obj)
         return vendor.cutoff_time if vendor else '18:00'
+
+    def get_kitchenPhotos(self, obj):
+        vendor = self._get_vendor(obj)
+        return list(vendor.photos or []) if vendor else []
 
 
 class RegisterSerializer(serializers.Serializer):
@@ -299,17 +304,24 @@ class ReviewSerializer(serializers.ModelSerializer):
     moderationStatus = serializers.CharField(source='moderation_status')
     moderationReason = serializers.CharField(source='moderation_reason')
     createdAt = serializers.SerializerMethodField()
+    photo = serializers.SerializerMethodField()
 
     class Meta:
         model = Review
         fields = [
             'id', 'orderId', 'vendorId', 'vendorName', 'rating',
-            'tags', 'text', 'moderationStatus', 'moderationReason', 'createdAt'
+            'tags', 'text', 'photo', 'moderationStatus', 'moderationReason', 'createdAt'
         ]
         read_only_fields = fields
 
     def get_createdAt(self, obj):
         return int(obj.created_at.timestamp() * 1000)
+
+    def get_photo(self, obj):
+        # Photos are user uploads: public only after an admin marks the review visible.
+        if obj.moderation_status == 'visible' or self.context.get('show_unmoderated_photos'):
+            return obj.photo or ''
+        return ''
 
 
 class ComplianceSerializer(serializers.ModelSerializer):

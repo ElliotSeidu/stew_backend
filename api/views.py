@@ -871,6 +871,14 @@ def me_view(request):
             vendor.bio = user.bio
             vendor.prep = user.prep
             vendor.logo = user.logo
+            if 'kitchenPhotos' in data:
+                raw = data.get('kitchenPhotos') or []
+                if not isinstance(raw, list) or len(raw) > 4:
+                    return Response({'errors': {'kitchenPhotos': 'Add up to 4 photos.'}}, status=status.HTTP_400_BAD_REQUEST)
+                try:
+                    vendor.photos = [p for p in (_sanitize_media_url(x, max_len=600000) for x in raw) if p]
+                except ValidationError:
+                    return Response({'errors': {'kitchenPhotos': 'Photos must be JPG, PNG, WebP or GIF images.'}}, status=status.HTTP_400_BAD_REQUEST)
             if 'cutoffDays' in data:
                 raw = data.get('cutoffDays')
                 if raw in (None, '', 'none'):
@@ -961,7 +969,7 @@ def vendor_detail_view(request, pk):
             allow_inactive = False
         if not allow_inactive:
             return Response({'message': 'Kitchen not found'}, status=status.HTTP_404_NOT_FOUND)
-    return Response(VendorSerializer(vendor).data)
+    return Response({**VendorSerializer(vendor).data, 'photos': list(vendor.photos or [])})
 
 
 @api_view(['GET', 'POST'])
@@ -2711,7 +2719,7 @@ def vendor_reviews_view(request, vendorId):
     qs = Review.objects.filter(vendor__id=vendorId)
     if not allow_hidden:
         qs = qs.exclude(moderation_status='hidden')
-    return _paginated_response(request, qs, ReviewSerializer)
+    return _paginated_response(request, qs, ReviewSerializer, context={'show_unmoderated_photos': allow_hidden})
 
 
 @api_view(['POST'])
@@ -2730,6 +2738,10 @@ def create_review_view(request):
     raw_tags = request.data.get('tags', [])
     tags = [escape(str(t).strip())[:40] for t in raw_tags[:8] if str(t).strip()] if isinstance(raw_tags, list) else []
     text = escape(str(request.data.get('text', '') or '').strip())[:1000]
+    try:
+        photo = _sanitize_media_url(request.data.get('photo'), max_len=600000)
+    except ValidationError as e:
+        return Response({'errors': {'photo': str(e.detail[0] if isinstance(e.detail, list) else e.detail)}}, status=status.HTTP_400_BAD_REQUEST)
 
     with transaction.atomic():
         try:
@@ -2759,6 +2771,7 @@ def create_review_view(request):
             rating=rating,
             tags=tags,
             text=text,
+            photo=photo,
             moderation_status='pending'
         )
         _recompute_vendor_rating(order.vendor)
@@ -2771,7 +2784,8 @@ def create_review_view(request):
 @permission_classes([IsAdminUser])
 def moderation_queue_view(request):
     """Admin endpoint for pending reviews."""
-    return _paginated_response(request, Review.objects.filter(moderation_status='pending'), ReviewSerializer)
+    return _paginated_response(request, Review.objects.filter(moderation_status='pending'), ReviewSerializer,
+                               context={'show_unmoderated_photos': True})
 
 
 @api_view(['POST'])
