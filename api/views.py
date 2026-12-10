@@ -1172,6 +1172,72 @@ def my_referrals_view(request):
     return Response({'code': code, 'joined': joined.count(), 'verified': joined.filter(verified=True).count()})
 
 
+PAID_EVER = ('paid', 'released', 'refund_pending', 'refunded')
+
+
+@api_view(['GET'])
+@authentication_classes([JWTAuthentication])
+@permission_classes([IsAdminUser])
+def admin_metrics_view(request):
+    """Growth and health numbers for the admin overview. Aggregates only, no personal data."""
+    now = dj_timezone.now()
+    since_30 = now - timedelta(days=30)
+    paid = Order.objects.filter(payment_status__in=PAID_EVER)
+
+    weeks = []
+    start_of_week = dj_timezone.localdate() - timedelta(days=dj_timezone.localdate().weekday())
+    for i in range(7, -1, -1):
+        wk_start = start_of_week - timedelta(weeks=i)
+        lo = dj_timezone.make_aware(datetime(wk_start.year, wk_start.month, wk_start.day))
+        hi = lo + timedelta(days=7)
+        wk = paid.filter(created_at__gte=lo, created_at__lt=hi)
+        kept = wk.filter(cancelled_at__isnull=True)
+        weeks.append({
+            'weekStart': wk_start.isoformat(),
+            'orders': wk.count(),
+            'revenue': float(kept.aggregate(s=Sum('total'))['s'] or 0),
+            'fees': float(sum(((o.total or 0) - (o.subtotal or 0)) for o in kept.only('total', 'subtotal'))),
+        })
+
+    recent = paid.filter(created_at__gte=since_30)
+    recent_count = recent.count()
+    cancelled = recent.filter(cancelled_at__isnull=False).count()
+    per_customer = list(paid.exclude(customer__isnull=True).values('customer').annotate(n=Count('id')).values_list('n', flat=True))
+    buyers = len(per_customer)
+    repeat = sum(1 for n in per_customer if n >= 2)
+
+    halls = {}
+    for row in recent.values('area').annotate(n=Count('id')):
+        halls[row['area'] or 'Unknown'] = {'orders': row['n'], 'kitchens': 0}
+    for row in Vendor.objects.filter(active=True).values('hall').annotate(n=Count('id')):
+        halls.setdefault(row['hall'] or 'Unknown', {'orders': 0, 'kitchens': 0})['kitchens'] = row['n']
+
+    dishes = {}
+    for lines in recent.filter(cancelled_at__isnull=True).values_list('lines', flat=True):
+        for line in lines or []:
+            name = str(line.get('name') or '')[:80]
+            if name:
+                try:
+                    dishes[name] = dishes.get(name, 0) + int(line.get('qty') or 0)
+                except (TypeError, ValueError):
+                    continue
+
+    return Response({
+        'weeks': weeks,
+        'last30': {
+            'orders': recent_count,
+            'cancelled': cancelled,
+            'cancellationRate': round(cancelled / recent_count, 3) if recent_count else 0,
+        },
+        'customers': {'buyers': buyers, 'repeat': repeat, 'repeatRate': round(repeat / buyers, 3) if buyers else 0},
+        'halls': sorted(({'hall': h, **v} for h, v in halls.items()), key=lambda r: (-r['orders'], r['hall'])),
+        'topDishes': [{'name': n, 'portions': q} for n, q in sorted(dishes.items(), key=lambda kv: -kv[1])[:10]],
+        'kitchens': {'active': Vendor.objects.filter(active=True).count(), 'open': Vendor.objects.filter(active=True, open=True).count(),
+                     'pending': Vendor.objects.filter(active=False).count()},
+        'students': User.objects.filter(verified=True, is_admin=False).count(),
+    })
+
+
 @api_view(['GET'])
 @authentication_classes([JWTAuthentication])
 @permission_classes([IsAdminUser])
