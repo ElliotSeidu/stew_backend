@@ -1,7 +1,13 @@
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 from api.models import User, Vendor, Meal, Order, Review
-from api.security import generate_jwt_token, _RATE_LIMIT_CACHE
+from api.security import generate_jwt_token, _RATE_LIMIT_CACHE
+
+def _soon(days=3):
+    """A valid pickup day: the API only accepts real dates from today to +60 days."""
+    from datetime import date, timedelta
+    return (date.today() + timedelta(days=days)).isoformat()
+
 
 
 class SecurityAnalystAndKNUSTPolicyTests(TestCase):
@@ -334,7 +340,7 @@ class SecurityAnalystAndKNUSTPolicyTests(TestCase):
             'lines': [{'mealId': self.meal.id, 'name': self.meal.name, 'price': self.meal.price, 'qty': 2, 'note': 'Small pepper'}],
             'subtotal': 90.0,
             'area': 'Unity Hall (Conti)',
-            'pickupDay': '2026-10-22',
+            'pickupDay': _soon(),
             'pickupSlot': 'evening',
             'phone': '0241111111'
         }, format='json')
@@ -528,7 +534,7 @@ class SecurityAnalystAndKNUSTPolicyTests(TestCase):
             'lines': [{'mealId': self.meal.id, 'name': self.meal.name, 'price': 1.0, 'qty': 2}],
             'subtotal': 2.0,
             'area': 'Unity Hall (Conti)',
-            'pickupDay': '2026-10-22'
+            'pickupDay': _soon()
         }, format='json')
         self.assertEqual(res.status_code, 201)
         self.assertEqual(res.data['subtotal'], 90.0)
@@ -718,7 +724,7 @@ class SecurityAnalystAndKNUSTPolicyTests(TestCase):
             'vendorId': self.vendor.id,
             'lines': [{'mealId': self.meal.id, 'name': self.meal.name, 'price': self.meal.price, 'qty': initial_left + 5}],
             'area': 'Unity Hall (Conti)',
-            'pickupDay': '2026-10-22'
+            'pickupDay': _soon()
         }, format='json')
         self.assertEqual(over_res.status_code, 400)
 
@@ -727,7 +733,7 @@ class SecurityAnalystAndKNUSTPolicyTests(TestCase):
             'vendorId': self.vendor.id,
             'lines': [{'mealId': self.meal.id, 'name': self.meal.name, 'price': self.meal.price, 'qty': 3}],
             'area': 'Unity Hall (Conti)',
-            'pickupDay': '2026-10-22'
+            'pickupDay': _soon()
         }, format='json')
         self.assertEqual(ok_res.status_code, 201)
         self.assertEqual(Meal.objects.get(id=self.meal.id).left, initial_left - 3)
@@ -745,7 +751,7 @@ class SecurityAnalystAndKNUSTPolicyTests(TestCase):
             'vendorId': self.vendor.id,
             'lines': [{'mealId': self.meal.id, 'name': self.meal.name, 'price': self.meal.price, 'qty': 1}],
             'area': 'Unity Hall (Conti)',
-            'pickupDay': '2026-10-22'
+            'pickupDay': _soon()
         }, format='json')
         self.assertEqual(self_res.status_code, 400)
 
@@ -754,7 +760,7 @@ class SecurityAnalystAndKNUSTPolicyTests(TestCase):
             'vendorId': self.vendor.id,
             'lines': [{'mealId': 'm_nonexistent', 'name': 'Fake Dish', 'price': 1.0, 'qty': 1}],
             'area': 'Unity Hall (Conti)',
-            'pickupDay': '2026-10-22'
+            'pickupDay': _soon()
         }, format='json')
         self.assertEqual(fake_res.status_code, 400)
 
