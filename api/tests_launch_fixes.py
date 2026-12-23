@@ -228,3 +228,11 @@ class OrderNotePrivacyTests(FeatureTestCase):
         for digits in ('123.4567', '123 4567', '0241234567'):
             self.assertNotIn(digits, seen)
         self.assertIn('[phone hidden]', seen)
+
+
+class LoginTimingTests(FeatureTestCase):
+    def test_unknown_email_still_pays_for_a_password_hash(self):
+        with mock.patch('api.views._burn_password_hash_time') as burn:
+            res = self.client.post('/api/auth/login/', {'email': 'nobody.here@st.knust.edu.gh', 'password': 'x'}, format='json')
+        self.assertEqual(res.status_code, 400)
+        burn.assert_called_once()

@@ -205,6 +205,14 @@ def sweep_expired_unpaid_orders(limit: int = 50, force: bool = False) -> int:
 
 
 MAX_OPEN_UNPAID_ORDERS = 3
+_DUMMY_PASSWORD_HASH = []
+
+
+def _burn_password_hash_time(password) -> None:
+    from django.contrib.auth.hashers import check_password, make_password
+    if not _DUMMY_PASSWORD_HASH:
+        _DUMMY_PASSWORD_HASH.append(make_password('stew-timing-equaliser'))
+    check_password(str(password or ''), _DUMMY_PASSWORD_HASH[0])
 
 
 def _no_phones(text: str) -> str:
@@ -659,6 +667,7 @@ def login_view(request):
     try:
         user = User.objects.get(email=email)
     except User.DoesNotExist:
+        _burn_password_hash_time(password)  # same cost as a real check, so response time does not reveal which emails exist
         _record_failed_login(request, email, 'unknown_account', '/api/auth/login/')
         return Response({'message': 'Incorrect email or password'}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -3489,7 +3498,7 @@ def analytics_event_view(request):
     # Store a sanitized subset of the payload — never store raw arbitrary JSON
     safe_payload = {
         'event': event,
-        'page': escape(str(request.data.get('page', ''))[:200]),
+        'page': escape(str(request.data.get('page') or request.data.get('path') or '')[:200]),
     }
     AnalyticsEvent.objects.create(event=event, payload=safe_payload)
     return Response({'ok': True})
