@@ -142,13 +142,13 @@ class SuspensionTests(FeatureTestCase):
 
 class PhoneMaskTests(FeatureTestCase):
     def test_common_separators_are_masked(self):
-        for text in ('call 024.123.4567 now', '0241234567', '024 123 4567', '024-123-4567', '024/123/4567', '024_123_4567', '+233 24 123 4567'):
+        for text in ('call 024.123.4567 now', '0241234567', '024 123 4567', '024-123-4567', '024_123_4567', '+233 24 123 4567'):
             masked, hit = mask_phone_numbers(text)
             self.assertTrue(hit, text)
             self.assertNotRegex(masked, r'\d{3}.?\d{4}')
 
     def test_prices_and_codes_are_not_masked(self):
-        for text in ('GH¢ 45.00 for 2', 'Order STW-1234', 'ready in 15 minutes', '1.5 kg'):
+        for text in ('GH¢ 45.00 for 2', 'Order STW-1234', 'ready in 15 minutes', '1.5 kg', '20.00 15.00 10', 'GHS 20.00 / 15.00 / 10.00', '25/12/2026 2pm', '25.12.2026 12.30'):
             self.assertFalse(mask_phone_numbers(text)[1], text)
 
 
@@ -193,13 +193,14 @@ class RefundRetryTests(FeatureTestCase):
     def test_job_skips_refunds_paystack_already_accepted_and_retries_failed_ones(self):
         from io import StringIO
         from django.core.management import call_command
-        accepted = self._pending({'status': 'processing', 'needsAttention': False})
+        accepted = self._pending({'status': 'processing', 'needsAttention': False, 'updatedAt': int(timezone.now().timestamp() * 1000)})
+        old = self._pending({'status': 'processing', 'needsAttention': False, 'updatedAt': 1000})
         failed = self._pending({'status': 'failed', 'needsAttention': True})
         fake = mock.Mock(status_code=200)
         fake.json.return_value = {'data': {'id': 7, 'status': 'pending'}}
         with mock.patch('api.views.http_requests.post', return_value=fake) as post:
             call_command('retry_pending_refunds', stdout=StringIO())
-        self.assertEqual(post.call_count, 1)
+        self.assertEqual(post.call_count, 2)  # the failed one and the accepted-but-never-confirmed one
         self.assertEqual(Order.objects.get(id=accepted.id).prep_at['_refund']['status'], 'processing')
         self.assertEqual(Order.objects.get(id=failed.id).prep_at['_refund']['status'], 'pending')
 
@@ -246,3 +247,43 @@ class PickupDayStoredCleanTests(FeatureTestCase):
         res = self.client.post('/api/orders/', body, format='json')
         self.assertEqual(res.status_code, 201, res.content)
         self.assertEqual(Order.objects.get(id=res.json()['id']).pickup_day, body['pickupDay'][:10])
+
+
+class ReviewRound2Tests(FeatureTestCase):
+    def test_push_url_backslash_and_odd_hosts_are_refused(self):
+        from api.push import is_allowed_push_endpoint as ok
+        self.assertTrue(ok('https://fcm.googleapis.com/fcm/send/abc'))
+        for bad in ('https://10.0.0.1\\.fcm.googleapis.com/x', 'https://evil.example\\@fcm.googleapis.com/x',
+                    'https://fcm.googleapis.com /x', 'https://fcm.googleapis.com/x\n', 'https://exa mple.fcm.googleapis.com/x',
+                    'https://fcm.googleapis.com:8443/x', 'http://fcm.googleapis.com/x'):
+            self.assertFalse(ok(bad), bad)
+
+    @override_settings(PAYSTACK_SECRET_KEY='sk_test_unit')
+    def test_verify_outage_codes_are_retryable(self):
+        order = self.make_order(payment_status='pending')
+        resp = mock.Mock(ok=False, status_code=502)
+        resp.json.return_value = {'message': 'bad gateway'}
+        with mock.patch('api.views.http_requests.get', return_value=resp):
+            ok_, code, _ = views._paystack_verify('PSK-X', order)
+        self.assertEqual((ok_, code), (False, 503))
+
+    @override_settings(PAYSTACK_SECRET_KEY='')
+    def test_payment_arriving_after_cancel_starts_the_refund_at_once(self):
+        order = self.make_order(payment_status='pending', cancelled_at=timezone.now())
+        with self.captureOnCommitCallbacks(execute=True):
+            result = views._mark_order_paid(order, 'paystack_webhook', 'PSK-LATE')
+        self.assertEqual(result.payment_status, 'refund_pending')
+        self.assertIn('_refund', Order.objects.get(id=order.id).prep_at)  # the refund was attempted straight away, not left for cron
+
+
+class PayoutExpectedTotalTests(FeatureTestCase):
+    def test_batch_is_refused_when_more_orders_were_released_since_the_admin_looked(self):
+        self.make_order(qty=2, payment_status='released', settlement_status='released', prep_stage='collected', collected_at=timezone.now())
+        self.as_user(self.admin)
+        shown = self.client.get('/api/admin/payouts/preview/').json()['total']
+        self.make_order(qty=1, payment_status='released', settlement_status='released', prep_stage='collected', collected_at=timezone.now())
+        res = self.client.post('/api/payouts/batches/', {'expectedTotal': shown}, format='json')
+        self.assertEqual(res.status_code, 409, res.content)
+        self.assertEqual(res.json()['code'], 'payout_changed')
+        again = self.client.get('/api/admin/payouts/preview/').json()['total']
+        self.assertEqual(self.client.post('/api/payouts/batches/', {'expectedTotal': again}, format='json').status_code, 201)

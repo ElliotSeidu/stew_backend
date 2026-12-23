@@ -1604,7 +1604,7 @@ def orders_view(request):
             # Numeric float preserved in JSON snapshot for frontend contract compatibility.
             'price': float(line_price),
             'qty': qty,
-            'note': _no_phones(escape(str(line.get('note', '') or '').strip())[:200]),
+            'note': _no_phones(escape(str(line.get('note', '') or '').strip()))[:200],
             'image': db_meal.image[:300] if (db_meal.image.startswith('https://') or (db_meal.image.startswith('/') and not db_meal.image.startswith('//'))) else '',
         })
     # ------------------------------------------------------------------------
@@ -1621,7 +1621,7 @@ def orders_view(request):
     today_local = dj_timezone.localdate()
     if pickup_date < today_local or pickup_date > today_local + timedelta(days=60):
         return Response({'errors': {'pickupDay': 'Choose a pickup day in the coming weeks.'}, 'message': 'Choose a pickup day in the coming weeks.'}, status=status.HTTP_400_BAD_REQUEST)
-    closes_at = order_cutoff_at(vendor, data.get('pickupDay'))
+    closes_at = order_cutoff_at(vendor, pickup_date.isoformat())
     if closes_at and dj_timezone.now() >= closes_at:
         return Response(
             {'code': 'past_cutoff',
@@ -1684,14 +1684,14 @@ def orders_view(request):
             email=order_email,
             phone=phone,
             area=escape(str(data.get('area') or user.hall or 'Campus'))[:100],
-            contact_note=_no_phones(escape(str(data.get('contactNote', '') or ''))[:200]),
+            contact_note=_no_phones(escape(str(data.get('contactNote', '') or '')))[:200],
             vendor=vendor,
             vendor_name=vendor_name,
             lines=validated_lines,
             subtotal=subtotal,
             fee=fee,
             total=total,
-            order_note=_no_phones(escape(str(data.get('orderNote', '') or ''))[:500]),
+            order_note=_no_phones(escape(str(data.get('orderNote', '') or '')))[:500],
             handoff_code=handoff_code,
             pickup_day=pickup_date.isoformat(),
             pickup_slot=escape(str(data.get('pickupSlot', '') or 'afternoon'))[:32],
@@ -2114,8 +2114,16 @@ def init_payment_view(request):
         if not locked.payment_reference:
             locked.payment_reference = reference
             locked.save(update_fields=['payment_reference'])
-        else:
-            reference = locked.payment_reference
+        elif locked.payment_reference != reference:
+            # A parallel request initialised a different session first: never pair its reference with our session.
+            saved = dict(locked.prep_at or {})
+            if saved.get('_psRef') == locked.payment_reference and (saved.get('_psAccess') or saved.get('_psUrl')):
+                return Response({
+                    'reference': locked.payment_reference, 'amount': amount_pesewas, 'currency': 'GHS',
+                    'publicKey': public_key, 'email': order_email,
+                    'access_code': saved.get('_psAccess'), 'checkout_url': saved.get('_psUrl'),
+                })
+            return Response({'message': 'Your payment is already being set up. Please try again in a moment.'}, status=status.HTTP_409_CONFLICT)
         ps = ps_data.get('data') or {}
         saved_meta = dict(locked.prep_at or {})
         saved_meta.update({'_psRef': reference, '_psAccess': ps.get('access_code'), '_psUrl': ps.get('authorization_url')})
@@ -2179,6 +2187,13 @@ def _notify_vendor_order_paid(order) -> None:
         logger.error("Failed to dispatch vendor push for %s: %s", order.id, exc)
 
 
+def _refund_late_payment(order_id, actor) -> None:
+    try:
+        initiate_refund(order_id, 'paid_after_cancel', str(actor)[:120])
+    except Exception:
+        logger.exception("Automatic refund for a late payment failed for order %s; the retry job will pick it up", order_id)
+
+
 def _mark_order_paid(order, actor, reference):
     """Idempotently moves an order into escrow-held 'paid' state, or 'refund_pending' if paid after cancellation."""
     should_notify = False
@@ -2206,6 +2221,9 @@ def _mark_order_paid(order, actor, reference):
                     'payment_status': 'refund_pending',
                 },
             )
+            # Money arrived for an order we had already released: start the refund now, not only when cron runs.
+            _late_id = locked.id
+            transaction.on_commit(lambda: _refund_late_payment(_late_id, actor))
             return locked
         now = dj_timezone.now()
         prep_at = dict(locked.prep_at or {})
@@ -2240,6 +2258,9 @@ def _paystack_verify(reference, order):
         ps_data = ps_resp.json()
     except (http_requests.RequestException, ValueError) as exc:
         logger.error("Paystack API call failed: %s", exc)
+        return False, status.HTTP_503_SERVICE_UNAVAILABLE, 'Payment gateway unavailable. Please retry.'
+    if ps_resp.status_code == 429 or ps_resp.status_code >= 500:
+        logger.warning("Paystack verify unavailable (HTTP %s)", ps_resp.status_code)
         return False, status.HTTP_503_SERVICE_UNAVAILABLE, 'Payment gateway unavailable. Please retry.'
     tx = ps_data.get('data') or {}
     if not ps_resp.ok or tx.get('status') != 'success':
@@ -3123,6 +3144,18 @@ def payout_batches_view(request):
             order_count=Count('id'),
         )
         batch_amount = Decimal(str(agg['total_amount'] or '0.00')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        expected = request.data.get('expectedTotal')
+        if expected is not None and expected != '':
+            try:
+                expected_amount = Decimal(str(expected)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+            except Exception:
+                return Response({'message': 'expectedTotal must be a number.'}, status=status.HTTP_400_BAD_REQUEST)
+            if expected_amount != batch_amount:
+                return Response(
+                    {'code': 'payout_changed', 'message': f'The amount owed changed to GH\u20b5 {batch_amount:.2f} since you opened the list. Review it again before paying.',
+                     'currentTotal': float(batch_amount)},
+                    status=status.HTTP_409_CONFLICT,
+                )
         batch = PayoutBatch.objects.create(
             id=batch_id,
             amount=batch_amount,

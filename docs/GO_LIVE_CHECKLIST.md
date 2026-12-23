@@ -64,8 +64,9 @@ Written for the person who owns the Render, Vercel, Brevo and Paystack accounts.
 Sign up with a real campus email, receive the code, order, pay, watch the kitchen see it, mark ready, enter the handoff code, review, and cancel one order.
 
 ## 7. Known follow-ups (not blockers)
-- Payout batches are a **record** that you paid chefs by hand (MoMo). Use Admin > Payouts > "who is owed what" (per kitchen, with payout numbers),
-  pay them, then create the batch. No money moves automatically.
+- Payout batches are a **record** that you paid chefs by hand (MoMo); no money moves automatically. Order of work: open Admin > Payouts and read
+  "who is owed what", press Create payout batch (it refuses if the amount changed since you opened the list), then pay each kitchen from that
+  batch's list (`GET /api/admin/payouts/preview/?batch=PAY-xxxx`). Orders released afterwards simply wait for the next batch.
 - Meal photos are sent inside the menu JSON, which is heavy on mobile data. Serving them as cacheable files is the next performance project.
 - The login limiter is per account, not per IP; consider Cloudflare/Render firewall rules if you see credential-stuffing.
 - Admins can see a customer's pickup code (needed for support). Everyone else cannot.

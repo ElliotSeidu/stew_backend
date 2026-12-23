@@ -6,6 +6,7 @@ lock screens. Delivery runs after the surrounding transaction commits, and a fai
 import json
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from django.conf import settings
 from django.db import transaction
@@ -25,13 +26,36 @@ _PUSH_HOST_SUFFIXES = (
 )
 
 
+_SAFE_HOST_RE = __import__('re').compile(r'^[a-z0-9.-]+$')
+
+
+_EXECUTOR = []
+
+
+def _executor():
+    # A small bounded pool: a burst of orders never opens dozens of database connections at once.
+    if not _EXECUTOR:
+        _EXECUTOR.append(ThreadPoolExecutor(max_workers=4, thread_name_prefix='stew-push'))
+    return _EXECUTOR[0]
+
+
 def is_allowed_push_endpoint(url) -> bool:
     from urllib.parse import urlparse
+    text = str(url)
+    # Parsers disagree about backslashes, whitespace and control characters; refuse them outright so the host
+    # checked here is the host requests will contact.
+    if any(ch in text for ch in '\\ \t\r\n\x00') or any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        return False
     try:
         u = urlparse(str(url))
         host = (u.hostname or '').lower()
         port = u.port
-    except ValueError:
+        from urllib3.util import parse_url
+        if (parse_url(text).host or '').lower() != host:
+            return False
+    except Exception:
+        return False
+    if not _SAFE_HOST_RE.match(host):
         return False
     if u.scheme != 'https' or u.username or u.password or port not in (None, 443):
         return False
@@ -97,7 +121,7 @@ def send_push(user_ids, title, body, url='/app', tag='stew') -> None:
                     logger.warning('Background push delivery failed: %s', type(exc).__name__)
                 finally:
                     connection.close()
-            threading.Thread(target=work, daemon=True, name='stew-push').start()
+            _executor().submit(work)
         else:
             _deliver(ids, payload)
 

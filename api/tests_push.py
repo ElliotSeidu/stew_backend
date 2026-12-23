@@ -191,8 +191,10 @@ class AsyncDeliveryTests(TestCase):
 
         with mock.patch('api.push._deliver', side_effect=fake), self.captureOnCommitCallbacks(execute=True):
             send_push([self.student.id], 'Hello', 'World', url='/app', tag='t')
-        for t in threading.enumerate():
-            if t.name == 'stew-push':
-                t.join(timeout=5)
-        self.assertEqual(seen.get('thread'), 'stew-push')
+        import time
+        for _ in range(50):
+            if seen:
+                break
+            time.sleep(0.1)
+        self.assertTrue(seen.get('thread', '').startswith('stew-push'), seen)
         self.assertEqual(seen['payload']['title'], 'Hello')
