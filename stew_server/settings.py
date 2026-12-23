@@ -325,6 +325,8 @@ EMAIL_USE_TLS = os.getenv('EMAIL_USE_TLS', 'True').lower() in ('true', '1', 'yes
 VAPID_PUBLIC_KEY = os.getenv('VAPID_PUBLIC_KEY', '').strip()
 VAPID_PRIVATE_KEY = os.getenv('VAPID_PRIVATE_KEY', '').strip()
 VAPID_SUBJECT = os.getenv('VAPID_SUBJECT', 'mailto:noreply@stew.knust.edu.gh').strip()
+# Send push from a background thread, except while running the test suite (tests assert on delivery directly).
+PUSH_ASYNC = 'test' not in __import__('sys').argv
 
 PAYSTACK_PUBLIC_KEY = os.getenv('PAYSTACK_PUBLIC_KEY', '')
 PAYSTACK_SECRET_KEY = os.getenv('PAYSTACK_SECRET_KEY', '')
@@ -411,6 +413,13 @@ def validate_runtime_settings(
     if app_env == 'production' and list(beta_email_allowlist or []):
         raise RuntimeError("APP_ENV=production refuses a non-empty BETA_EMAIL_ALLOWLIST.")
 
+
+if APP_ENV == 'production' and PAYSTACK_SECRET_KEY.strip().startswith('sk_test_'):
+    import logging as _logging
+    _logging.getLogger(__name__).warning(
+        "APP_ENV=production is running with a Paystack TEST secret key: payments are NOT real money. "
+        "Switch to sk_live_/pk_live_ keys (and the live webhook) before taking real orders."
+    )
 
 validate_runtime_settings(
     app_env=APP_ENV,

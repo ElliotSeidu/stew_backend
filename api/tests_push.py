@@ -30,7 +30,7 @@ class PushTests(TestCase):
                                 reference_id='20899991', kitchen_name='Push Kitchen')
         cls.vendor = Vendor.objects.create(id='vp1', user=cls.vendor_user, name='Push Kitchen', hall='Africa Hall', open=True, active=True)
         cls.meal = Meal.objects.create(id='mp1', vendor=cls.vendor, name='Jollof', price=20, cat='Rice', left=10, on=True)
-        for u, ep in ((cls.student, 'https://push.example.com/student'), (cls.vendor_user, 'https://push.example.com/vendor')):
+        for u, ep in ((cls.student, 'https://fcm.googleapis.com/fcm/send/student'), (cls.vendor_user, 'https://fcm.googleapis.com/fcm/send/vendor')):
             PushSubscription.objects.create(user=u, endpoint=ep, keys={'p256dh': 'k', 'auth': 'a'})
 
     def setUp(self):
@@ -69,7 +69,7 @@ class PushTests(TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(wp.call_count, 1)
         sent = wp.call_args.kwargs
-        self.assertEqual(sent['subscription_info']['endpoint'], 'https://push.example.com/student')
+        self.assertEqual(sent['subscription_info']['endpoint'], 'https://fcm.googleapis.com/fcm/send/student')
         payload = json.loads(sent['data'])
         self.assertIn('ready', payload['title'].lower())
         self.assertNotIn(self.student.email, sent['data'])
@@ -90,7 +90,7 @@ class PushTests(TestCase):
             _send_vendor_push(order)
         self.assertEqual(wp.call_count, 1)
         sent = wp.call_args.kwargs
-        self.assertEqual(sent['subscription_info']['endpoint'], 'https://push.example.com/vendor')
+        self.assertEqual(sent['subscription_info']['endpoint'], 'https://fcm.googleapis.com/fcm/send/vendor')
         for secret in (self.student.email, 'Push Student', self.student.phone):
             self.assertNotIn(secret, sent['data'])
 
@@ -100,13 +100,13 @@ class PushTests(TestCase):
         self._as(self.vendor_user)
         with mock.patch('pywebpush.webpush') as wp, self.captureOnCommitCallbacks(execute=True):
             self.client.post(f'/api/orders/{a.id}/cancel/', {}, format='json')
-        self.assertEqual([c.kwargs['subscription_info']['endpoint'] for c in wp.call_args_list], ['https://push.example.com/student'])
+        self.assertEqual([c.kwargs['subscription_info']['endpoint'] for c in wp.call_args_list], ['https://fcm.googleapis.com/fcm/send/student'])
         b = self._order()
         self._as(self.student)
         with mock.patch('pywebpush.webpush') as wp, self.captureOnCommitCallbacks(execute=True):
             res = self.client.post(f'/api/orders/{b.id}/cancel/', {}, format='json')
         self.assertEqual(res.status_code, 200, res.content)
-        self.assertEqual([c.kwargs['subscription_info']['endpoint'] for c in wp.call_args_list], ['https://push.example.com/vendor'])
+        self.assertEqual([c.kwargs['subscription_info']['endpoint'] for c in wp.call_args_list], ['https://fcm.googleapis.com/fcm/send/vendor'])
 
     @override_settings(**KEYS)
     def test_gone_subscription_is_deleted(self):
@@ -134,7 +134,65 @@ class PushTests(TestCase):
         with mock.patch('pywebpush.webpush') as wp, self.captureOnCommitCallbacks(execute=True):
             call_command('send_pickup_reminders', stdout=StringIO())
         endpoints = sorted(c.kwargs['subscription_info']['endpoint'] for c in wp.call_args_list)
-        self.assertEqual(endpoints, ['https://push.example.com/student', 'https://push.example.com/vendor'])
+        self.assertEqual(endpoints, ['https://fcm.googleapis.com/fcm/send/student', 'https://fcm.googleapis.com/fcm/send/vendor'])
         with mock.patch('pywebpush.webpush') as wp, self.captureOnCommitCallbacks(execute=True):
             call_command('send_pickup_reminders', stdout=StringIO())
         self.assertEqual(wp.call_count, 0)
+
+
+class PushEndpointAllowlistTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.student = _user('push.allow@st.knust.edu.gh')
+
+    def setUp(self):
+        _RATE_LIMIT_CACHE.clear()
+        self.client = APIClient()
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {generate_jwt_token(self.student)}')
+
+    def _sub(self, endpoint):
+        return self.client.post('/api/notifications/subscribe/', {'endpoint': endpoint, 'keys': {'p256dh': 'k', 'auth': 'a'}}, format='json')
+
+    def test_real_push_services_are_accepted(self):
+        for ep in ('https://fcm.googleapis.com/fcm/send/abc', 'https://updates.push.services.mozilla.com/wpush/v2/abc',
+                   'https://web.push.apple.com/abc', 'https://wns2-par02p.notify.windows.com/w/?token=abc'):
+            self.assertEqual(self._sub(ep).status_code, 201, ep)
+
+    def test_arbitrary_and_internal_hosts_are_refused(self):
+        for ep in ('https://evil.example.com/x', 'https://127.0.0.1/x', 'https://169.254.169.254/latest', 'https://localhost/x',
+                   'https://fcm.googleapis.com.evil.com/x', 'https://evilfcm.googleapis.com@evil.com/x',
+                   'https://user:pw@fcm.googleapis.com/x', 'https://fcm.googleapis.com:8443/x', 'http://fcm.googleapis.com/x'):
+            self.assertEqual(self._sub(ep).status_code, 400, ep)
+        self.assertEqual(PushSubscription.objects.filter(user=self.student).count(), 0)
+
+    @override_settings(**KEYS)
+    def test_previously_stored_bad_endpoints_are_never_contacted(self):
+        from api.push import _deliver
+        PushSubscription.objects.create(user=self.student, endpoint='https://internal.example.com/x', keys={'p256dh': 'k', 'auth': 'a'})
+        with mock.patch('pywebpush.webpush') as wp:
+            self.assertEqual(_deliver([self.student.id], {'title': 't', 'body': 'b'}), 0)
+        wp.assert_not_called()
+
+
+class AsyncDeliveryTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.student = _user('push.async@st.knust.edu.gh')
+
+    @override_settings(PUSH_ASYNC=True, **KEYS)
+    def test_delivery_runs_on_a_background_thread_after_commit(self):
+        import threading
+        from api.push import send_push
+        seen = {}
+
+        def fake(ids, payload):
+            seen['thread'] = threading.current_thread().name
+            seen['payload'] = payload
+
+        with mock.patch('api.push._deliver', side_effect=fake), self.captureOnCommitCallbacks(execute=True):
+            send_push([self.student.id], 'Hello', 'World', url='/app', tag='t')
+        for t in threading.enumerate():
+            if t.name == 'stew-push':
+                t.join(timeout=5)
+        self.assertEqual(seen.get('thread'), 'stew-push')
+        self.assertEqual(seen['payload']['title'], 'Hello')

@@ -9,7 +9,7 @@ charset-normalizer==3.5.2
 cryptography==50.0.2
 django-anymail==15.3
 django-cors-headers==4.9.0
-Django==6.1.2
+Django==6.1.4
 djangorestframework==3.18.3
 frozenlist==1.8.0
 gunicorn==23.0.0
@@ -24,7 +24,7 @@ PyJWT==2.15.1
 python-dotenv==1.2.4
 pywebpush==2.5.0
 requests==2.34.2
-sqlparse==0.6.0
+sqlparse==0.6.1
 tzdata==2026.5
 urllib3==2.8.0
 yarl==1.25.1

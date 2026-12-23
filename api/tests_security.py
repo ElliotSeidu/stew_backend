@@ -1949,7 +1949,7 @@ class IDORAndSerializerExposureTests(TestCase):
         _RATE_LIMIT_CACHE.clear()
 
     def test_push_subscription_cannot_be_hijacked_by_another_user(self):
-        endpoint = 'https://push.example.com/sub/fin12-abc'
+        endpoint = 'https://fcm.googleapis.com/fcm/send/sub/fin12-abc'
         self.client.force_authenticate(user=self.student_a)
         r1 = self.client.post('/api/notifications/subscribe/', {
             'endpoint': endpoint, 'keys': {'p256dh': 'k1', 'auth': 'a1'},
@@ -3258,7 +3258,7 @@ class SuspendedUserAuthSecurityTests(TestCase):
             ('get', '/api/orders/', None),
             ('post', '/api/orders/', {'lines': [{'mealId': self.meal.id, 'qty': 1}], 'area': 'Campus', 'pickupDay': '2026-12-01'}),
             ('get', '/api/support/cases/', None),
-            ('post', '/api/notifications/subscribe/', {'endpoint': 'https://push.example.com/sub1', 'keys': {}}),
+            ('post', '/api/notifications/subscribe/', {'endpoint': 'https://fcm.googleapis.com/fcm/send/sub1', 'keys': {}}),
         ]:
             resp = getattr(self.client, method)(path, payload, format='json')
             self.assertEqual(resp.status_code, 401, f'Expected 401 for student {method.upper()} {path}, got {resp.status_code}')
@@ -3674,7 +3674,7 @@ class PayFirstVendorNotificationTests(TestCase):
         )
         cls.push_sub = PushSubscription.objects.create(
             user=cls.vendor_user,
-            endpoint='https://push.example.com/vendor-sub-1',
+            endpoint='https://fcm.googleapis.com/fcm/send/vendor-sub-1',
             keys={'p256dh': 'k1', 'auth': 'k2'},
         )
 

@@ -43,7 +43,7 @@ from api.security import (
     generate_jwt_token, check_rate_limit, revoke_jwt_token, get_client_ip
 )
 from api.validators import clean_knust_email, validate_student_ref_id, validate_ghana_phone
-from api.push import push_enabled, send_push
+from api.push import is_allowed_push_endpoint, push_enabled, send_push
 from api.models import DishAlert, MealWaitlist, StandingOrder
 
 logger = logging.getLogger(__name__)
@@ -163,6 +163,48 @@ def _notify_meal_waitlist(meal_ids) -> None:
             waiting.delete()
             send_push(user_ids, f'{meal.name} is back', f"{meal.vendor.name} has {meal.left} portion{'s' if meal.left != 1 else ''} again. Order before it sells out.",
                       url=f'/app/vendors/{meal.vendor_id}', tag=f'waitlist-{meal.id}')
+
+
+_last_unpaid_sweep = [0.0]
+
+
+def sweep_expired_unpaid_orders(limit: int = 50, force: bool = False) -> int:
+    """Cancel unpaid orders past their time limit and give the stock back.
+
+    The management command does the same on a schedule; this runs opportunistically from busy request
+    paths (at most once a minute per process) so abandoned checkouts never hold stock if no scheduler runs.
+    """
+    import time
+    now_mono = time.monotonic()
+    if not force and now_mono - _last_unpaid_sweep[0] < 60:
+        return 0
+    _last_unpaid_sweep[0] = now_mono
+    ttl = max(1, int(getattr(settings, 'UNPAID_ORDER_TTL_MINUTES', 30)))
+    cutoff = dj_timezone.now() - timedelta(minutes=ttl)
+    ids = list(
+        Order.objects.filter(cancelled_at__isnull=True, paid_at__isnull=True, payment_status='pending', created_at__lte=cutoff)
+        .order_by('created_at', 'id').values_list('id', flat=True)[:limit]
+    )
+    expired = 0
+    for oid in ids:
+        with transaction.atomic():
+            locked = Order.objects.select_for_update().filter(pk=oid).first()
+            if (not locked or locked.cancelled_at is not None or locked.is_vendor_visible
+                    or locked.payment_status != 'pending' or (locked.created_at and locked.created_at > cutoff)):
+                continue
+            prep_at = dict(locked.prep_at or {})
+            prep_at['_expired'] = True
+            locked.cancelled_at = dj_timezone.now()
+            locked.payment_status = 'cancelled'
+            locked.prep_at = prep_at
+            locked.save(update_fields=['cancelled_at', 'payment_status', 'prep_at'])
+            _restore_order_stock(locked)
+            record_audit('system', 'order_expired_unpaid', 'order', locked.id, {'ttlMinutes': ttl, 'lazy': True})
+            expired += 1
+    return expired
+
+
+MAX_OPEN_UNPAID_ORDERS = 3
 
 
 def _restore_order_stock(order) -> None:
@@ -403,7 +445,7 @@ def register_view(request):
 
     # Rate limiting on registration (per-email + generous per-IP NAT ceiling before DB queries)
     ip = get_client_ip(request)
-    if not check_rate_limit(f"reg_email_{email}", limit=5, window_seconds=600) or not check_rate_limit(f"reg_{ip}", limit=100, window_seconds=3600):
+    if not check_rate_limit(f"reg_email_{email}", limit=5, window_seconds=600) or not check_rate_limit(f"reg_{ip}", limit=600, window_seconds=3600):
         return Response({'detail': 'Too many registration requests. Please try again later.'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
 
     # Check for existing user (after rate limit to prevent email enumeration at scale)
@@ -931,6 +973,19 @@ def delete_account_view(request):
     if is_platform_admin(user):
         return Response({'message': 'Admin accounts cannot be deleted.'}, status=status.HTTP_400_BAD_REQUEST)
 
+    open_orders = Order.objects.filter(
+        models.Q(customer=user) | models.Q(vendor__user=user)
+    ).filter(
+        models.Q(payment_status__in=['paid', 'refund_pending'])
+        | models.Q(payment_status='released', payout_batch_id__isnull=True, vendor__user=user)
+    )
+    if open_orders.exists():
+        return Response(
+            {'code': 'open_orders',
+             'message': 'You still have paid orders in progress or money waiting to be settled. Finish or cancel them first, then delete your account.'},
+            status=status.HTTP_409_CONFLICT,
+        )
+
     user_email = user.email
     user_id = user.id
     with transaction.atomic():
@@ -983,6 +1038,7 @@ def vendor_detail_view(request, pk):
 def meals_list_view(request):
     """Lists available meals, or allows vendor to add a new dish."""
     if request.method == 'GET':
+        sweep_expired_unpaid_orders()
         if request.query_params.get('mine') == 'true':
             auth_res = JWTAuthentication().authenticate(request)
             if not auth_res:
@@ -1481,6 +1537,16 @@ def orders_view(request):
         return Response({'message': 'Too many orders placed too quickly. Please wait a moment.'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
     data = request.data
 
+    # Abandoned checkouts must not keep portions reserved; and one student cannot reserve the whole menu.
+    sweep_expired_unpaid_orders()
+    open_unpaid = Order.objects.filter(customer=user, payment_status='pending', cancelled_at__isnull=True).count()
+    if open_unpaid >= MAX_OPEN_UNPAID_ORDERS:
+        return Response(
+            {'code': 'too_many_unpaid',
+             'message': f'You have {open_unpaid} orders waiting for payment. Pay for or cancel one before placing another.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
     # --- Validate order lines schema ----------------------------------------
     raw_lines = data.get('lines', [])
     if not isinstance(raw_lines, list) or len(raw_lines) == 0:
@@ -1533,6 +1599,13 @@ def orders_view(request):
         return Response({'message': f'{vendor.name} is not taking orders right now.'}, status=status.HTTP_400_BAD_REQUEST)
     if vendor.user_id and str(vendor.user_id) == str(user.id):
         return Response({'message': 'You cannot order from your own kitchen.'}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        pickup_date = datetime.strptime(str(data.get('pickupDay') or '').strip()[:10], '%Y-%m-%d').date()
+    except ValueError:
+        return Response({'errors': {'pickupDay': 'Choose a pickup day.'}, 'message': 'Choose a pickup day.'}, status=status.HTTP_400_BAD_REQUEST)
+    today_local = dj_timezone.localdate()
+    if pickup_date < today_local or pickup_date > today_local + timedelta(days=60):
+        return Response({'errors': {'pickupDay': 'Choose a pickup day in the coming weeks.'}, 'message': 'Choose a pickup day in the coming weeks.'}, status=status.HTTP_400_BAD_REQUEST)
     closes_at = order_cutoff_at(vendor, data.get('pickupDay'))
     if closes_at and dj_timezone.now() >= closes_at:
         return Response(
@@ -1768,7 +1841,8 @@ def initiate_refund(order_id: str, reason: str, actor_email: str) -> Order:
         amount_pesewas = int((Decimal(str(order.total)) * Decimal('100')).to_integral_value(rounding=ROUND_HALF_UP))
         prep_at = dict(order.prep_at or {})
         refund_meta = dict(prep_at.get('_refund') or {})
-        if refund_meta.get('inFlight'):
+        now_ms = int(dj_timezone.now().timestamp() * 1000)
+        if refund_meta.get('inFlight') and now_ms - int(refund_meta.get('updatedAt') or 0) < 5 * 60 * 1000:
             return order
         refund_meta.update({
             'inFlight': True,
@@ -1978,6 +2052,21 @@ def init_payment_view(request):
                 return Response({'message': 'This order was cancelled and a refund is pending.'}, status=status.HTTP_400_BAD_REQUEST)
             return Response({'message': 'This order is already paid'}, status=status.HTTP_400_BAD_REQUEST)
 
+    # A second tap on Pay (popup closed, MoMo prompt timed out) must not ask Paystack to initialise the same
+    # reference again: reuse the session we saved the first time.
+    if existing_ref:
+        saved = dict(Order.objects.filter(id=locked_order_id).values_list('prep_at', flat=True).first() or {})
+        if saved.get('_psRef') == existing_ref and (saved.get('_psAccess') or saved.get('_psUrl')):
+            return Response({
+                'reference': existing_ref,
+                'amount': amount_pesewas,
+                'currency': 'GHS',
+                'publicKey': public_key,
+                'email': order_email,
+                'access_code': saved.get('_psAccess'),
+                'checkout_url': saved.get('_psUrl'),
+            })
+
     reference = existing_ref or f"PSK-{secrets.token_hex(8).upper()}"
     try:
         ps_resp = http_requests.post(
@@ -2010,6 +2099,11 @@ def init_payment_view(request):
             locked.save(update_fields=['payment_reference'])
         else:
             reference = locked.payment_reference
+        ps = ps_data.get('data') or {}
+        saved_meta = dict(locked.prep_at or {})
+        saved_meta.update({'_psRef': reference, '_psAccess': ps.get('access_code'), '_psUrl': ps.get('authorization_url')})
+        locked.prep_at = saved_meta
+        locked.save(update_fields=['prep_at'])
 
     ps = ps_data.get('data') or {}
     return Response({
@@ -2262,9 +2356,12 @@ def paystack_webhook_view(request):
                     ev_amount = -1
                 if ev_amount >= expected_pesewas:
                     # Re-verify with Paystack rather than trusting the webhook payload alone
-                    ok, _, _ = _paystack_verify(reference, order)
+                    ok, verify_code, _ = _paystack_verify(reference, order)
                     if ok:
                         _mark_order_paid(order, 'paystack_webhook', reference)
+                    elif verify_code == status.HTTP_503_SERVICE_UNAVAILABLE:
+                        # Could not reach Paystack: answer with an error so Paystack delivers this event again.
+                        return Response({'ok': False}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
     elif str(payload.get('event') or '') in (
         'refund.pending',
         'refund.processing',
@@ -3259,6 +3356,8 @@ def admin_user_detail_view(request, pk):
                 'reset_code_hash', 'reset_code_expires',
             ])
         target.save(update_fields=update_fields)
+        if not target.is_active:
+            Vendor.objects.filter(user=target).update(open=False)  # students must not order from a suspended chef
         record_audit(request.user.email, 'admin_user_status', 'user', target.id, {'active': target.is_active})
 
     return Response(AdminUserSerializer(target).data)
@@ -3286,11 +3385,15 @@ def subscribe_push_view(request):
     endpoint = str(request.data.get('endpoint') or '').strip()[:500]
     if not endpoint or not endpoint.startswith('https://'):
         return Response({'message': 'Push subscription endpoint must use https://'}, status=status.HTTP_400_BAD_REQUEST)
+    if not is_allowed_push_endpoint(endpoint):
+        return Response({'message': 'This browser push service is not supported.'}, status=status.HTTP_400_BAD_REQUEST)
     keys = request.data.get('keys', {})
     if not isinstance(keys, dict):
         return Response({'message': 'Push subscription keys must be an object.'}, status=status.HTTP_400_BAD_REQUEST)
     with transaction.atomic():
         existing = PushSubscription.objects.select_for_update().filter(endpoint=endpoint).first()
+        if not existing and PushSubscription.objects.filter(user=request.user).count() >= 5:
+            return Response({'message': 'Too many devices. Turn notifications off on one before adding another.'}, status=status.HTTP_400_BAD_REQUEST)
         if existing and str(existing.user_id) != str(request.user.id):
             return Response(
                 {'message': 'Push endpoint is already registered to another account.'},
