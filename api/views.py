@@ -1693,7 +1693,7 @@ def orders_view(request):
             total=total,
             order_note=_no_phones(escape(str(data.get('orderNote', '') or ''))[:500]),
             handoff_code=handoff_code,
-            pickup_day=escape(str(data.get('pickupDay', '') or ''))[:32],
+            pickup_day=pickup_date.isoformat(),
             pickup_slot=escape(str(data.get('pickupSlot', '') or 'afternoon'))[:32],
             prep_stage='accepted',
             prep_at={'accepted': now_ms},

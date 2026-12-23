@@ -236,3 +236,13 @@ class LoginTimingTests(FeatureTestCase):
             res = self.client.post('/api/auth/login/', {'email': 'nobody.here@st.knust.edu.gh', 'password': 'x'}, format='json')
         self.assertEqual(res.status_code, 400)
         burn.assert_called_once()
+
+
+class PickupDayStoredCleanTests(FeatureTestCase):
+    def test_junk_suffix_is_not_stored(self):
+        self.as_user(self.student)
+        body = self.order_body(day_offset=3)
+        body['pickupDay'] = body['pickupDay'] + 'zzzz'
+        res = self.client.post('/api/orders/', body, format='json')
+        self.assertEqual(res.status_code, 201, res.content)
+        self.assertEqual(Order.objects.get(id=res.json()['id']).pickup_day, body['pickupDay'][:10])
