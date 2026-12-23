@@ -212,3 +212,19 @@ class RefundRetryTests(FeatureTestCase):
             views.initiate_refund(order.id, 'cancel', 'sys')
             views.initiate_refund(order.id, 'retry', 'sys')
         self.assertEqual(len(mail.outbox), 1)
+
+
+class OrderNotePrivacyTests(FeatureTestCase):
+    def test_phone_numbers_in_dish_and_order_notes_never_reach_the_kitchen(self):
+        self.as_user(self.student)
+        body = self.order_body(orderNote='call me on 024.123.4567', contactNote='0241234567 at the gate')
+        body['lines'][0]['note'] = 'text 024 123 4567 please'
+        res = self.client.post('/api/orders/', body, format='json')
+        self.assertEqual(res.status_code, 201, res.content)
+        self.as_user(self.vendor_user)
+        # paid orders only are visible to the kitchen: mark paid then read as vendor
+        Order.objects.filter(id=res.json()['id']).update(payment_status='paid', paid_at=timezone.now())
+        seen = self.client.get(f"/api/orders/{res.json()['id']}/").content.decode()
+        for digits in ('123.4567', '123 4567', '0241234567'):
+            self.assertNotIn(digits, seen)
+        self.assertIn('[phone hidden]', seen)
