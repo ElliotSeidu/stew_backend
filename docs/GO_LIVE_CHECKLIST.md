@@ -34,7 +34,7 @@ Written for the person who owns the Render, Vercel, Brevo and Paystack accounts.
 - [ ] Environment: `APP_ENV=production`, `DEBUG=False`, `ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`, `CSRF_TRUSTED_ORIGINS` (your real frontend origin), `SECRET_KEY`,
   `PAYSTACK_SECRET_KEY`, `PAYSTACK_PUBLIC_KEY`, `BREVO_API_KEY` + email settings, `TRUSTED_PROXY_COUNT` (see below), `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`,
   `VAPID_SUBJECT=mailto:you@yourdomain`. `PAYSTACK_ALLOW_MOCK` must be unset or False.
-- [ ] `TRUSTED_PROXY_COUNT`: use the admin diagnostics page (Admin > client IP) once to confirm the real client IP is seen, then set it. A wrong value
+- [ ] `TRUSTED_PROXY_COUNT`: while logged in as admin, open `GET /api/admin/diagnostics/client-ip/` once (there is no screen for it) to confirm the real client IP is seen, then set it. A wrong value
   puts every student in one rate-limit bucket.
 - [ ] **Scheduled jobs** (Render > New > Cron Job, same repo and environment). Without them: abandoned checkouts are still released (the app now does this
   itself) but reminders and refund retries do not run.
