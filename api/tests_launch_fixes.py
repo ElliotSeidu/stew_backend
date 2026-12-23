@@ -183,3 +183,32 @@ class PayoutPreviewTests(FeatureTestCase):
         for u in (self.student, self.vendor_user):
             self.as_user(u)
             self.assertEqual(self.client.get('/api/admin/payouts/preview/').status_code, 403)
+
+
+@override_settings(PAYSTACK_SECRET_KEY='sk_test_unit')
+class RefundRetryTests(FeatureTestCase):
+    def _pending(self, meta):
+        return self.make_order(payment_status='refund_pending', payment_reference=f'PSK-RR-{Order.objects.count()}', prep_at={'_refund': meta})
+
+    def test_job_skips_refunds_paystack_already_accepted_and_retries_failed_ones(self):
+        from io import StringIO
+        from django.core.management import call_command
+        accepted = self._pending({'status': 'processing', 'needsAttention': False})
+        failed = self._pending({'status': 'failed', 'needsAttention': True})
+        fake = mock.Mock(status_code=200)
+        fake.json.return_value = {'data': {'id': 7, 'status': 'pending'}}
+        with mock.patch('api.views.http_requests.post', return_value=fake) as post:
+            call_command('retry_pending_refunds', stdout=StringIO())
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(Order.objects.get(id=accepted.id).prep_at['_refund']['status'], 'processing')
+        self.assertEqual(Order.objects.get(id=failed.id).prep_at['_refund']['status'], 'pending')
+
+    def test_student_is_emailed_once_per_status_change(self):
+        from django.core import mail
+        order = self._pending({})
+        fake = mock.Mock(status_code=200)
+        fake.json.return_value = {'data': {'id': 9, 'status': 'pending'}}
+        with mock.patch('api.views.http_requests.post', return_value=fake):
+            views.initiate_refund(order.id, 'cancel', 'sys')
+            views.initiate_refund(order.id, 'retry', 'sys')
+        self.assertEqual(len(mail.outbox), 1)

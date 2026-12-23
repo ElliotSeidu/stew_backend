@@ -8,12 +8,14 @@ class Command(BaseCommand):
     help = 'Retry Paystack refunds for cancelled orders stuck in refund_pending (not in a payout batch).'
 
     def handle(self, *args, **options):
-        pending_ids = list(
-            Order.objects.filter(
-                payment_status='refund_pending',
-                payout_batch_id__isnull=True,
-            ).values_list('id', flat=True)
-        )
+        # Only refunds that still need a nudge: never sent, failed, or flagged. A refund Paystack has already
+        # accepted (pending/processing) completes on its own and is closed by the refund webhook.
+        accepted = {'pending', 'processing', 'processed'}
+        pending_ids = []
+        for oid, prep_at in Order.objects.filter(payment_status='refund_pending', payout_batch_id__isnull=True).values_list('id', 'prep_at'):
+            meta = (prep_at or {}).get('_refund') or {}
+            if meta.get('needsAttention') or meta.get('status') not in accepted:
+                pending_ids.append(oid)
         retried = 0
         refunded = 0
         for oid in pending_ids:

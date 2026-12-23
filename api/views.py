@@ -1841,6 +1841,7 @@ def initiate_refund(order_id: str, reason: str, actor_email: str) -> Order:
         amount_pesewas = int((Decimal(str(order.total)) * Decimal('100')).to_integral_value(rounding=ROUND_HALF_UP))
         prep_at = dict(order.prep_at or {})
         refund_meta = dict(prep_at.get('_refund') or {})
+        prev_refund_status = refund_meta.get('status')
         now_ms = int(dj_timezone.now().timestamp() * 1000)
         if refund_meta.get('inFlight') and now_ms - int(refund_meta.get('updatedAt') or 0) < 5 * 60 * 1000:
             return order
@@ -1948,7 +1949,8 @@ def initiate_refund(order_id: str, reason: str, actor_email: str) -> Order:
         cust_email = order.email
         order_total = order.total
 
-    if cust_email:
+    # Tell the student only when the refund state actually changed (the retry job runs repeatedly).
+    if cust_email and ps_refund_status != prev_refund_status:
         try:
             send_mail(
                 subject=f'STEW refund update for order {order_id}',
