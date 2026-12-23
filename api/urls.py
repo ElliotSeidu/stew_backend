@@ -52,6 +52,7 @@ urlpatterns = [
     path('payments/webhook/', views.paystack_webhook_view, name='paystack_webhook'),
     path('payouts/', views.payouts_ledger_view, name='payouts_ledger'),
     path('payouts/batches/', views.payout_batches_view, name='payout_batches'),
+    path('admin/payouts/preview/', views.admin_payout_preview_view, name='admin_payout_preview'),
 
     # Reviews & Moderation
     path('reviews/', views.create_review_view, name='create_review'),

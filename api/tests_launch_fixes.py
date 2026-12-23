@@ -150,3 +150,36 @@ class PhoneMaskTests(FeatureTestCase):
     def test_prices_and_codes_are_not_masked(self):
         for text in ('GH¢ 45.00 for 2', 'Order STW-1234', 'ready in 15 minutes', '1.5 kg'):
             self.assertFalse(mask_phone_numbers(text)[1], text)
+
+
+class PayoutPreviewTests(FeatureTestCase):
+    def _released(self, meal, qty):
+        return self.make_order(meal=meal, qty=qty, payment_status='released', settlement_status='released', prep_stage='collected',
+                               collected_at=timezone.now())
+
+    def test_admin_sees_what_each_kitchen_is_owed_and_batches_clear_the_list(self):
+        self.vendor_user.payout = '0245550001'
+        self.vendor_user.save()
+        v2_user = self.other
+        v2_user.is_vendor, v2_user.role, v2_user.payout = True, 'vendor', '0245550002'
+        v2_user.save()
+        v2 = Vendor.objects.create(id='vf2', user=v2_user, name='Second Kitchen', hall='Africa Hall', open=True, active=True)
+        meal2 = Meal.objects.create(id='mf2', vendor=v2, name='Waakye', price=15, cat='Rice & sides', left=10, on=True)
+        self._released(self.meal, 2)   # 2 x 20 = 40
+        self._released(self.meal, 1)   # +20 = 60 for kitchen 1
+        self._released(meal2, 3)       # 45 for kitchen 2
+        self.as_user(self.admin)
+        body = self.client.get('/api/admin/payouts/preview/').json()
+        by_kitchen = {r['kitchen']: r for r in body['rows']}
+        self.assertEqual((by_kitchen['Feat Kitchen']['amount'], by_kitchen['Feat Kitchen']['orders'], by_kitchen['Feat Kitchen']['payoutNumber']), (60.0, 2, '0245550001'))
+        self.assertEqual((by_kitchen['Second Kitchen']['amount'], by_kitchen['Second Kitchen']['payoutNumber']), (45.0, '0245550002'))
+        self.assertEqual(body['total'], 105.0)
+        batch = self.client.post('/api/payouts/batches/', {}, format='json').json()
+        self.assertEqual(self.client.get('/api/admin/payouts/preview/').json()['rows'], [])
+        inside = self.client.get(f"/api/admin/payouts/preview/?batch={batch['id']}").json()
+        self.assertEqual(inside['total'], 105.0)
+
+    def test_students_and_vendors_cannot_read_payout_numbers(self):
+        for u in (self.student, self.vendor_user):
+            self.as_user(u)
+            self.assertEqual(self.client.get('/api/admin/payouts/preview/').status_code, 403)

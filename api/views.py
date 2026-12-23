@@ -3124,6 +3124,35 @@ def payout_batches_view(request):
     return Response(PayoutBatchSerializer(batch).data, status=status.HTTP_201_CREATED)
 
 
+@api_view(['GET'])
+@authentication_classes([JWTAuthentication])
+@permission_classes([IsAdminUser])
+def admin_payout_preview_view(request):
+    """Who is owed what: per-kitchen amounts and payout MoMo numbers for orders released but not yet batched,
+    or (?batch=PAY-xxxx) for the orders inside an existing batch. Admin only; every view is audited."""
+    batch = str(request.query_params.get('batch') or '').strip()[:64]
+    qs = Order.objects.filter(settlement_status='released', cancelled_at__isnull=True)
+    if batch:
+        qs = qs.filter(payout_batch_id=batch)
+    else:
+        qs = Order.vendor_visible(qs).filter(
+            payout_batch_id__isnull=True, vendor_id__in=Vendor.objects.filter(active=True).values('id'),
+        )
+    grouped = list(qs.values('vendor_id').annotate(amount=Sum('subtotal'), orders=Count('id')).order_by('vendor_id'))
+    vendors = {v.id: v for v in Vendor.objects.select_related('user').filter(id__in=[g['vendor_id'] for g in grouped if g['vendor_id']])}
+    rows, total = [], Decimal('0.00')
+    for g in grouped:
+        v = vendors.get(g['vendor_id'])
+        amount = Decimal(str(g['amount'] or '0')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        total += amount
+        rows.append({
+            'vendorId': g['vendor_id'], 'kitchen': v.name if v else 'Deleted kitchen',
+            'payoutNumber': (v.user.payout if v and v.user_id else '') or '', 'orders': g['orders'], 'amount': float(amount),
+        })
+    record_audit(request.user.email, 'payout_preview_viewed', 'payout_batch', batch or 'unbatched', {'kitchens': len(rows)})
+    return Response({'batch': batch or None, 'rows': rows, 'total': float(total)})
+
+
 # ============================================================================
 # SUPPORT CASES
 # ============================================================================
