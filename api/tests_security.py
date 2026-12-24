@@ -462,7 +462,7 @@ class OrderStateAndConcurrencySecurityTests(TestCase):
         order_res = self.client.post('/api/orders/', {
             'lines': [{'mealId': self.meal.id, 'qty': 3}],
             'area': 'Unity Hall (Conti)',
-            'pickupDay': '2026-11-20',
+            'pickupDay': _soon(),
         }, format='json')
         self.assertEqual(order_res.status_code, 201)
         order_id = order_res.data['id']
@@ -791,7 +791,7 @@ class MoneyPrecisionAndConstraintsTest(TestCase):
         res = self.client.post('/api/orders/', {
             'lines': [{'mealId': self.meal.id, 'qty': 3}],
             'area': 'Unity Hall (Conti)',
-            'pickupDay': '2026-11-20',
+            'pickupDay': _soon(),
         }, format='json')
         self.assertEqual(res.status_code, 201)
         order = Order.objects.get(pk=res.data['id'])
@@ -915,7 +915,7 @@ class RateLimitPaginationAndSettingsSecurityTests(TestCase):
             r = self.client.post('/api/orders/', {
                 'lines': [{'mealId': self.m1.id, 'qty': 1}],
                 'area': 'Campus',
-                'pickupDay': '2026-11-20',
+                'pickupDay': _soon(),
             }, format='json')
             statuses_ord.append(r.status_code)
         self.assertEqual(statuses_ord[-1], 429)
@@ -1064,7 +1064,7 @@ class PostgresLockingAndConcurrencyTests(TransactionTestCase):
                     {'mealId': self.meal_a.id, 'qty': 1},
                 ],
                 'area': 'Unity',
-                'pickupDay': '2026-11-25',
+                'pickupDay': _soon(),
             }, format='json')
         self.assertEqual(r_ord.status_code, 201, r_ord.data)
         meal_lock_sql = [
@@ -1155,7 +1155,7 @@ class PostgresLockingAndConcurrencyTests(TransactionTestCase):
             return c.post('/api/orders/', {
                 'lines': [{'mealId': self.meal_a.id, 'qty': 1}],
                 'area': 'Unity',
-                'pickupDay': '2026-11-25',
+                'pickupDay': _soon(),
             }, format='json').status_code
 
         statuses = _race([lambda: _place_for(self.student), lambda: _place_for(self.student2)])
@@ -1874,7 +1874,7 @@ class QuantityAndRatingValidationTests(TestCase):
         for bad_qty in (1.9, '1.5', True):
             r = self.client.post('/api/orders/', {
                 'lines': [{'mealId': self.meal.id, 'qty': bad_qty}],
-                'area': 'Unity Hall', 'pickupDay': '2026-12-01',
+                'area': 'Unity Hall', 'pickupDay': _soon(),
             }, format='json')
             self.assertEqual(r.status_code, 400, f'Expected 400 for qty={bad_qty!r}, got {r.status_code}')
 
@@ -1884,7 +1884,7 @@ class QuantityAndRatingValidationTests(TestCase):
                 {'mealId': self.meal.id, 'qty': 30},
                 {'mealId': self.meal.id, 'qty': 30},
             ],
-            'area': 'Unity Hall', 'pickupDay': '2026-12-01',
+            'area': 'Unity Hall', 'pickupDay': _soon(),
         }, format='json')
         self.assertEqual(r_split.status_code, 400)
         self.meal.refresh_from_db()
@@ -1949,7 +1949,7 @@ class IDORAndSerializerExposureTests(TestCase):
         _RATE_LIMIT_CACHE.clear()
 
     def test_push_subscription_cannot_be_hijacked_by_another_user(self):
-        endpoint = 'https://push.example.com/sub/fin12-abc'
+        endpoint = 'https://fcm.googleapis.com/fcm/send/sub/fin12-abc'
         self.client.force_authenticate(user=self.student_a)
         r1 = self.client.post('/api/notifications/subscribe/', {
             'endpoint': endpoint, 'keys': {'p256dh': 'k1', 'auth': 'a1'},
@@ -2923,6 +2923,7 @@ class JwtIssuerAndDecimalSubtotalTests(_DjangoTestCase):
                 'lines': [{'mealId': meal.id, 'qty': 3}],
                 'location': 'Republic Hall',
                 'phone': '0240000001',
+                'pickupDay': _soon(),
             },
             format='json',
         )
@@ -3256,9 +3257,9 @@ class SuspendedUserAuthSecurityTests(TestCase):
             ('post', '/api/auth/logout/', {}),
             ('delete', '/api/auth/delete-account/', None),
             ('get', '/api/orders/', None),
-            ('post', '/api/orders/', {'lines': [{'mealId': self.meal.id, 'qty': 1}], 'area': 'Campus', 'pickupDay': '2026-12-01'}),
+            ('post', '/api/orders/', {'lines': [{'mealId': self.meal.id, 'qty': 1}], 'area': 'Campus', 'pickupDay': _soon()}),
             ('get', '/api/support/cases/', None),
-            ('post', '/api/notifications/subscribe/', {'endpoint': 'https://push.example.com/sub1', 'keys': {}}),
+            ('post', '/api/notifications/subscribe/', {'endpoint': 'https://fcm.googleapis.com/fcm/send/sub1', 'keys': {}}),
         ]:
             resp = getattr(self.client, method)(path, payload, format='json')
             self.assertEqual(resp.status_code, 401, f'Expected 401 for student {method.upper()} {path}, got {resp.status_code}')
@@ -3582,7 +3583,7 @@ class PayFirstVendorVisibilityTests(TestCase):
         r_create = self.client.post('/api/orders/', {
             'lines': [{'mealId': self.meal_a.id, 'qty': 2}],
             'area': 'Unity Hall',
-            'pickupDay': '2026-12-01',
+            'pickupDay': _soon(),
         }, format='json')
         self.assertEqual(r_create.status_code, 201)
         oid = r_create.data['id']
@@ -3674,7 +3675,7 @@ class PayFirstVendorNotificationTests(TestCase):
         )
         cls.push_sub = PushSubscription.objects.create(
             user=cls.vendor_user,
-            endpoint='https://push.example.com/vendor-sub-1',
+            endpoint='https://fcm.googleapis.com/fcm/send/vendor-sub-1',
             keys={'p256dh': 'k1', 'auth': 'k2'},
         )
 
@@ -3699,7 +3700,7 @@ class PayFirstVendorNotificationTests(TestCase):
             r_create = self.client.post('/api/orders/', {
                 'lines': [{'mealId': self.meal.id, 'qty': 1}],
                 'area': 'Unity Hall',
-                'pickupDay': '2026-12-01',
+                'pickupDay': _soon(),
             }, format='json')
             self.assertEqual(r_create.status_code, 201)
             oid = r_create.data['id']
@@ -3908,7 +3909,7 @@ class ExpireUnpaidOrdersTests(TestCase):
         r = self.client.post('/api/orders/', {
             'lines': [{'mealId': self.meal.id, 'qty': qty}],
             'area': 'Unity Hall',
-            'pickupDay': '2026-12-01',
+            'pickupDay': _soon(),
         }, format='json')
         self.assertEqual(r.status_code, 201)
         return r.data['id']
@@ -4918,7 +4919,7 @@ class CancellationPolicyAndReviewTests(TestCase):
         bad_order = self.client.post('/api/orders/', {
             'lines': [{'mealId': self.meal.id, 'qty': 1}],
             'area': 'Katanga',
-            'pickupDay': 'Today',
+            'pickupDay': _soon(),
             'expectedTotal': 10.00,
         }, format='json')
         self.assertEqual(bad_order.status_code, 409)
@@ -4927,7 +4928,7 @@ class CancellationPolicyAndReviewTests(TestCase):
         ok_order = self.client.post('/api/orders/', {
             'lines': [{'mealId': self.meal.id, 'qty': 1}],
             'area': 'Katanga',
-            'pickupDay': 'Today',
+            'pickupDay': _soon(),
         }, format='json')
         self.assertEqual(ok_order.status_code, 201)
         order_id = ok_order.data['id']
@@ -4941,6 +4942,12 @@ class CancellationPolicyAndReviewTests(TestCase):
 
 from unittest import skipUnless as _skip_unless
 from django.db import connection as _db_conn
+
+def _soon(days=3):
+    """A valid pickup day: the API only accepts real dates from today to +60 days."""
+    from datetime import date, timedelta
+    return (date.today() + timedelta(days=days)).isoformat()
+
 
 
 @_skip_unless(_db_conn.vendor == 'postgresql', 'PostgreSQL row-lock concurrency test')

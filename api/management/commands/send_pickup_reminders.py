@@ -21,7 +21,7 @@ class Command(BaseCommand):
         today = timezone.localdate().isoformat()
         sent_customers, kitchens = 0, {}
         with transaction.atomic():
-            orders = Order.objects.select_for_update().select_related('vendor').filter(
+            orders = Order.objects.select_for_update(of=('self',)).select_related('vendor').filter(
                 pickup_day=today, payment_status='paid', cancelled_at__isnull=True, collected_at__isnull=True,
             )
             for order in orders:
