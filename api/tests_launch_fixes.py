@@ -142,7 +142,7 @@ class SuspensionTests(FeatureTestCase):
 
 class PhoneMaskTests(FeatureTestCase):
     def test_common_separators_are_masked(self):
-        for text in ('call 024.123.4567 now', '0241234567', '024 123 4567', '024-123-4567', '024_123_4567', '+233 24 123 4567'):
+        for text in ('Tel.0244123456', 'Kofi,0244123456', 'MTN/0244123456', 'call me...0244123456', '024/412/3456', 'call 024.123.4567 now', '0241234567', '024 123 4567', '024-123-4567', '024_123_4567', '+233 24 123 4567'):
             masked, hit = mask_phone_numbers(text)
             self.assertTrue(hit, text)
             self.assertNotRegex(masked, r'\d{3}.?\d{4}')

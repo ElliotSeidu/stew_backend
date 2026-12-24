@@ -326,7 +326,8 @@ VAPID_PUBLIC_KEY = os.getenv('VAPID_PUBLIC_KEY', '').strip()
 VAPID_PRIVATE_KEY = os.getenv('VAPID_PRIVATE_KEY', '').strip()
 VAPID_SUBJECT = os.getenv('VAPID_SUBJECT', 'mailto:noreply@stew.knust.edu.gh').strip()
 # Send push from a background thread, except while running the test suite (tests assert on delivery directly).
-PUSH_ASYNC = 'test' not in __import__('sys').argv
+# Management commands (cron) deliver synchronously: a background thread would die with the process.
+PUSH_ASYNC = 'test' not in __import__('sys').argv and 'manage.py' not in (__import__('sys').argv[0] if __import__('sys').argv else '')
 
 PAYSTACK_PUBLIC_KEY = os.getenv('PAYSTACK_PUBLIC_KEY', '')
 PAYSTACK_SECRET_KEY = os.getenv('PAYSTACK_SECRET_KEY', '')

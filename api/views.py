@@ -1901,7 +1901,9 @@ def initiate_refund(order_id: str, reason: str, actor_email: str) -> Order:
                 },
                 timeout=15,
             )
-            if resp.status_code == 409:
+            # 409 = Paystack already has this refund. For a refund it accepted earlier, a 400 means the same
+            # (e.g. already reversed), so look it up instead of calling it failed.
+            if resp.status_code == 409 or (resp.status_code == 400 and prev_refund_status in ('pending', 'processing')):
                 get_resp = http_requests.get(
                     f'https://api.paystack.co/refund?reference={ref}',
                     headers=headers,
