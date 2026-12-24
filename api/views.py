@@ -2259,8 +2259,9 @@ def _paystack_verify(reference, order):
     except (http_requests.RequestException, ValueError) as exc:
         logger.error("Paystack API call failed: %s", exc)
         return False, status.HTTP_503_SERVICE_UNAVAILABLE, 'Payment gateway unavailable. Please retry.'
-    if ps_resp.status_code == 429 or ps_resp.status_code >= 500:
-        logger.warning("Paystack verify unavailable (HTTP %s)", ps_resp.status_code)
+    http_code = getattr(ps_resp, 'status_code', 0)
+    if isinstance(http_code, int) and (http_code == 429 or http_code >= 500):
+        logger.warning("Paystack verify unavailable (HTTP %s)", http_code)
         return False, status.HTTP_503_SERVICE_UNAVAILABLE, 'Payment gateway unavailable. Please retry.'
     tx = ps_data.get('data') or {}
     if not ps_resp.ok or tx.get('status') != 'success':
