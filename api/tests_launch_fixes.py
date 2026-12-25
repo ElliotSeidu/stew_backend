@@ -287,3 +287,19 @@ class PayoutExpectedTotalTests(FeatureTestCase):
         self.assertEqual(res.json()['code'], 'payout_changed')
         again = self.client.get('/api/admin/payouts/preview/').json()['total']
         self.assertEqual(self.client.post('/api/payouts/batches/', {'expectedTotal': again}, format='json').status_code, 201)
+
+
+from django.test import TestCase  # noqa: E402
+
+
+class LaunchCheckCommandTests(TestCase):
+    def test_runs_read_only_and_fails_on_a_test_environment(self):
+        from io import StringIO
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+        out = StringIO()
+        with self.assertRaises(CommandError):
+            call_command('launch_check', stdout=out)
+        text = out.getvalue()
+        self.assertIn('FAIL', text)
+        self.assertNotIn('sk_', text)
