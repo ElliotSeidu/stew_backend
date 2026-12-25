@@ -83,3 +83,11 @@ Render **suspends free PostgreSQL databases after 30 days**. While the database 
 - [ ] Moving to your own domain or host: set `ALLOWED_HOSTS` and `CORS_ALLOWED_ORIGINS` to the new origins, rebuild the frontend with
   `VITE_API_URL=https://<new api host>/api`, update `connect-src` in the frontend `vercel.json` CSP (or your host's header config), and change the Paystack webhook URL.
   `deploy/` holds nginx, gunicorn and cron templates for a plain Linux server.
+
+## 9. One command to check everything above
+After the environment variables are set and the service has started, run this in the service shell. It is read-only, prints PASS / WARN / FAIL and never prints secrets:
+
+    python manage.py launch_check
+
+It exits with an error if anything is not ready (test Paystack keys, DEBUG on, allowlist not empty, no KNUST admin, unapplied migrations, and so on).
+Fix every FAIL, read every WARN, then run section 6 on a real phone.
