@@ -70,3 +70,16 @@ Sign up with a real campus email, receive the code, order, pay, watch the kitche
 - Meal photos are sent inside the menu JSON, which is heavy on mobile data. Serving them as cacheable files is the next performance project.
 - The login limiter is per account, not per IP; consider Cloudflare/Render firewall rules if you see credential-stuffing.
 - Admins can see a customer's pickup code (needed for support). Everyone else cannot.
+
+## 8. Database suspended, or moving hosts (Render free PostgreSQL / new provider)
+Render **suspends free PostgreSQL databases after 30 days**. While the database is gone the API never finishes starting (the browser shows
+"Service waking up" forever). Free web services also sleep after 15 minutes idle. Use a paid database and an always-on instance for launch.
+- [ ] Create the new PostgreSQL database (same region as the API). The backend reads **separate variables, not a `DATABASE_URL`**:
+  `DB_ENGINE=postgresql`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT` (default 5432), `DB_SSLMODE` (default `require`; use `disable` only on a private network).
+  Copy the values from the database's connection details; never paste them into chat or commit them.
+- [ ] Make sure `python manage.py migrate --noinput` runs on every deploy (build or pre-deploy command), or run it once in the service shell. A new database is empty until you do.
+- [ ] Create the admin: register on the site with a @st.knust.edu.gh address, then `python manage.py promote_admin --email <address>`.
+- [ ] Re-enter the cron jobs (section 3) and check `GET /api/health/` returns 200.
+- [ ] Moving to your own domain or host: set `ALLOWED_HOSTS` and `CORS_ALLOWED_ORIGINS` to the new origins, rebuild the frontend with
+  `VITE_API_URL=https://<new api host>/api`, update `connect-src` in the frontend `vercel.json` CSP (or your host's header config), and change the Paystack webhook URL.
+  `deploy/` holds nginx, gunicorn and cron templates for a plain Linux server.
